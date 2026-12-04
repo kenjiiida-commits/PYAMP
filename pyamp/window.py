@@ -152,6 +152,7 @@ class MainWindow(QWidget):
         m.addAction("ビジュアライザー (Ctrl+Shift+K)", self.open_visualizer)
         m.addAction("タグを編集… (Alt+3)", lambda: self.edit_tags())
         m.addAction("アルバムアート (Alt+A)", self.toggle_album_art)
+        m.addAction("タグの一括編集（EasyTAG 風）… (Ctrl+T)", lambda: self.open_tag_studio())
         m.addSeparator()
 
         sm = m.addMenu("スキン")
@@ -204,6 +205,7 @@ class MainWindow(QWidget):
             "J：曲名で探してジャンプ\n"
             "Ctrl+Shift+K：ビジュアライザー（曲に合わせて動く模様）\n"
             "Alt+3：タグの編集　Alt+A：アルバムアート（曲の画像）\n"
+            "Ctrl+T：タグの一括編集（フォルダごと・ファイル名とタグの変換）\n"
             "Delete：選んだ曲を一覧から外す\n\n"
             "時間表示をクリック：残り時間表示に切り替え\n"
             "スペクトラムをクリック：表示の ON/OFF\n"
@@ -224,6 +226,7 @@ class MainWindow(QWidget):
             "Ctrl+Shift+K": self.open_visualizer,
             "Alt+3": lambda: self.edit_tags(),
             "Alt+A": self.toggle_album_art,
+            "Ctrl+T": lambda: self.open_tag_studio(),
             "Left": lambda: self.player.seek(self.player.position() - 5000),
             "Right": lambda: self.player.seek(self.player.position() + 5000),
             "Ctrl+Q": self.close,
@@ -336,25 +339,35 @@ class MainWindow(QWidget):
         self._write_tags(paths, dlg.changes, dlg.cover)
 
     def _write_tags(self, paths, changes, cover):
+        errors = self.write_tags_many({p: changes for p in paths}, cover)
+        if errors:
+            QMessageBox.warning(self, "タグの編集", "保存できなかった曲があります：\n\n" + "\n".join(errors))
+
+    def write_tags_many(self, changes_by_path, cover=None):
+        """{ファイル: {項目: 値}} をまとめて書き込む。保存できなかった曲の説明のリストを返す。
+        再生中の曲を書き換えるときは、いったん止めて書いて、同じ位置から再開する"""
         import tagedit
+        if cover is None:
+            cover = tagedit.KEEP
         pl = self.playlist
+        paths = list(changes_by_path)
         cur_row = pl.current_row()
         cur_path = pl.path_at(cur_row) if cur_row >= 0 else None
         resume = None
-        # 再生中の曲を書き換えるときは、いったん止めてから書いて、同じ位置から再開する
-        if cur_path in paths and self.player.state() != "stopped":
+        if cur_path in changes_by_path and self.player.state() != "stopped":
             resume = (self.player.position(), self.player.state())
             self.player.stop()
         errors = []
-        for path in paths:
+        for path, changes in changes_by_path.items():
             try:
                 tagedit.write_tags(path, changes, cover)
             except Exception as ex:
                 errors.append(f"{Path(path).name}：{ex}")
         # 一覧の表示を新しいタグに合わせる
+        wanted = set(paths)
         for i in range(pl.count()):
             path = pl.path_at(i)
-            if path in paths:
+            if path in wanted:
                 try:
                     pl.set_title(i, tagedit.display_title(tagedit.read_tags(path), path))
                 except Exception:
@@ -369,8 +382,55 @@ class MainWindow(QWidget):
         elif cur_row >= 0:
             self._set_marquee(cur_row)
         self._update_art()
-        if errors:
-            QMessageBox.warning(self, "タグの編集", "保存できなかった曲があります：\n\n" + "\n".join(errors))
+        return errors
+
+    def edit_tags_for_paths(self, paths):
+        """ファイルを指定してタグ編集の画面を開く（一括編集の窓から使う）"""
+        from tagwindow import TagEditorDialog
+        import tagedit
+        parent = self.tag_studio if self.tag_studio is not None else self
+        dlg = TagEditorDialog(parent, paths)
+        if dlg.exec() and (dlg.changes or dlg.cover is not tagedit.KEEP):
+            self._write_tags(paths, dlg.changes, dlg.cover)
+
+    def paths_renamed(self, mapping):
+        """一括編集の窓でファイル名が変わったとき：プレイリストの場所も書き換える"""
+        from playlist import PATH_ROLE
+        pl = self.playlist
+        for i in range(pl.count()):
+            item = pl.view.item(i)
+            old = item.data(PATH_ROLE)
+            if old in mapping:
+                item.setData(PATH_ROLE, mapping[old])
+        for old, new in mapping.items():
+            if old in self.auto_presets:
+                self.auto_presets[new] = self.auto_presets.pop(old)
+        self.scanner.request(list(mapping.values()))
+
+    def play_paths(self, paths):
+        """曲をプレイリストの最後に入れて、その最初の曲を再生する"""
+        start = self.playlist.count()
+        if self.playlist.add_paths(paths):
+            self.play_row(start)
+
+    tag_studio = None
+
+    def open_tag_studio(self, paths=None):
+        """タグの一括編集の窓（EasyTAG 風）を開く"""
+        from tagstudio import TagStudio
+        if self.tag_studio is None:
+            self.tag_studio = TagStudio(self)
+            self.tag_studio.closed.connect(lambda: setattr(self, "tag_studio", None))
+        studio = self.tag_studio
+        studio.show()
+        studio.raise_()
+        studio.activateWindow()
+        if paths:
+            studio.load_files(paths)
+        elif not studio.rows:
+            cur = self.playlist.path_at(self.playlist.current_row())
+            if cur:
+                studio.load_folder(str(Path(cur).parent))
 
     def toggle_album_art(self):
         if self.art_window is not None and self.art_window.isVisible():
@@ -618,6 +678,9 @@ class MainWindow(QWidget):
         self.scanner.save()
 
     def closeEvent(self, e):
+        if self.tag_studio is not None and not self.tag_studio.close():
+            e.ignore()                     # 一括編集に保存していない変更があってキャンセルされた
+            return
         if self.vis_window is not None:
             self.vis_window.close()
         if self.art_window is not None:

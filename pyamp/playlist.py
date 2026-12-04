@@ -379,6 +379,8 @@ class PlaylistPanel(SkinWidget):
             m.addAction(f"タグを編集… (Alt+3)" + (f"　{len(rows)}曲" if len(rows) > 1 else ""),
                         lambda: a.edit_tags(rows))
             m.addAction("アルバムアートを見る (Alt+A)", lambda: a.show_album_art(rows[0]))
+            m.addAction("一括編集の窓で開く (Ctrl+T)",
+                        lambda: a.open_tag_studio([self.path_at(r) for r in rows]))
             m.addAction("ファイルの場所を開く", lambda: self._open_folder(rows[0]))
             m.addSeparator()
             m.addAction("一覧から外す (Delete)", self.remove_selected)
@@ -416,6 +418,8 @@ class PlaylistPanel(SkinWidget):
 
     def _menu_misc(self, x):
         self._popup(x, [("選んだ曲のタグを編集… (Alt+3)", lambda: self.app.edit_tags()),
+                        ("タグの一括編集（EasyTAG 風）… (Ctrl+T)",
+                         lambda: self.app.open_tag_studio([self.path_at(r) for r in self.selected_rows()] or None)),
                         None,
                         ("曲名で並べ替え", lambda: self.sort_by(lambda i: i.data(TITLE_ROLE).lower())),
                         ("ファイルの場所で並べ替え", lambda: self.sort_by(lambda i: i.data(PATH_ROLE).lower())),

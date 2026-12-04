@@ -10,5 +10,6 @@ Homepage: https://github.com/kenjiiida-commits/PYAMP
 Description: Winamp 2 style music player for Ubuntu
  PYAMP is a classic Winamp 2 style music player for Ubuntu.
  It supports Winamp skins (.wsz), a 10-band equalizer, a playlist with
- drag and drop, jump to file, MP3 tag editing with album art, and a
- MilkDrop-like visualizer. Winamp keyboard shortcuts (Z/X/C/V/B) work too.
+ drag and drop, jump to file, MP3 tag editing with album art, an
+ EasyTAG-like batch tag editor (filename to tag, tag to filename),
+ and a MilkDrop-like visualizer. Winamp keyboard shortcuts work too.
