@@ -57,6 +57,7 @@ class PlaylistView(QListWidget):
 
     files_dropped = Signal(list, int)  # ファイル一覧, 挿入する行(-1なら末尾)
     delete_pressed = Signal()
+    menu_requested = Signal(object)    # 右クリックした画面上の位置
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -100,6 +101,14 @@ class PlaylistView(QListWidget):
             self.delete_pressed.emit()
         else:
             super().keyPressEvent(e)
+
+    def contextMenuEvent(self, e):
+        item = self.itemAt(e.pos())
+        if item is not None and not item.isSelected():
+            self.clearSelection()
+            item.setSelected(True)
+        self.menu_requested.emit(e.globalPos())
+        e.accept()
 
 
 class TrackDelegate(QStyledItemDelegate):
@@ -164,6 +173,7 @@ class PlaylistPanel(SkinWidget):
         self.view = PlaylistView(self)
         self.view.files_dropped.connect(lambda paths, row: self.add_paths(paths, row))
         self.view.delete_pressed.connect(self.remove_selected)
+        self.view.menu_requested.connect(self._item_menu)
         self.view.itemActivated.connect(lambda item: self.play_requested.emit(self.view.row(item)))
         self.view.model().rowsMoved.connect(self._renumber)
         self.view.verticalScrollBar().valueChanged.connect(lambda _: self.update())
@@ -359,6 +369,34 @@ class PlaylistPanel(SkinWidget):
         h = self.logical_size()[1]
         menu.exec(self.mapToGlobal(QPoint(x * self.s, (h - 30) * self.s)))
 
+    def _item_menu(self, pos):
+        """曲の上で右クリックしたときのメニュー"""
+        a = self.app
+        rows = self.selected_rows()
+        m = QMenu(self)
+        if rows:
+            m.addAction("再生", lambda: self.play_requested.emit(rows[0]))
+            m.addAction(f"タグを編集… (Alt+3)" + (f"　{len(rows)}曲" if len(rows) > 1 else ""),
+                        lambda: a.edit_tags(rows))
+            m.addAction("アルバムアートを見る (Alt+A)", lambda: a.show_album_art(rows[0]))
+            m.addAction("ファイルの場所を開く", lambda: self._open_folder(rows[0]))
+            m.addSeparator()
+            m.addAction("一覧から外す (Delete)", self.remove_selected)
+        else:
+            m.addAction("ファイルを追加… (L)", self.open_files_dialog)
+            m.addAction("フォルダを追加… (Shift+L)", self.open_folder_dialog)
+        m.exec(pos)
+
+    def _open_folder(self, row):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        path = self.path_at(row)
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+
+    def selected_rows(self):
+        return sorted(self.view.row(i) for i in self.view.selectedItems())
+
     def _menu_add(self, x):
         self._popup(x, [("ファイルを追加… (L)", self.open_files_dialog),
                         ("フォルダを追加… (Shift+L)", self.open_folder_dialog)])
@@ -377,7 +415,9 @@ class PlaylistPanel(SkinWidget):
                         ("選択を反転", self.invert_selection)])
 
     def _menu_misc(self, x):
-        self._popup(x, [("曲名で並べ替え", lambda: self.sort_by(lambda i: i.data(TITLE_ROLE).lower())),
+        self._popup(x, [("選んだ曲のタグを編集… (Alt+3)", lambda: self.app.edit_tags()),
+                        None,
+                        ("曲名で並べ替え", lambda: self.sort_by(lambda i: i.data(TITLE_ROLE).lower())),
                         ("ファイルの場所で並べ替え", lambda: self.sort_by(lambda i: i.data(PATH_ROLE).lower())),
                         ("順番を逆にする", self.reverse),
                         ("順番をランダムに混ぜる", self.randomize)])

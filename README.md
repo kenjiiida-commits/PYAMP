@@ -16,7 +16,8 @@
 - **10バンドのイコライザー**（60Hz〜16kHz、Winamp と同じ周波数）、プリアンプ、プリセット12種、曲ごとに覚える AUTO
 - **プレイリスト**：ファイルやフォルダのドラッグ＆ドロップ、並べ替え、曲の長さと合計時間、m3u の保存/読込
 - **曲名で探してジャンプ**（J キー）：ひらがな/カタカナ・全角/半角を区別せずに検索
-- **MP3 タグの表示**：古い Shift_JIS のタグも文字化けせずに表示
+- **MP3 タグの表示と編集**（Alt+3）：古い Shift_JIS のタグも文字化けせずに表示・保存。複数の曲をまとめて編集
+- **アルバムアート**（Alt+A）：曲に入っている画像を表示。画像の変更・削除・保存も
 - **ビジュアライザー**（Ctrl+Shift+K）：曲に合わせて動く MilkDrop 風の模様。8種類、全画面対応
 - **Winamp と同じキー操作**：Z / X / C / V / B など
 
@@ -30,7 +31,7 @@
 2. 端末で、ダウンロードしたフォルダに移動して実行
 
    ```bash
-   sudo apt install ./pyamp_1.3.4_all.deb
+   sudo apt install ./pyamp_1.4.0_all.deb
    ```
 
    （ファイルをダブルクリックして「アプリセンター」からインストールしても OK です）
@@ -51,6 +52,8 @@
 | イコライザー / プレイリストの表示切り替え | Alt+G / Alt+E |
 | 曲名で探してジャンプ | J |
 | ビジュアライザー | Ctrl+Shift+K |
+| タグの編集 | Alt+3 |
+| アルバムアート（曲の画像） | Alt+A |
 | 選んだ曲を一覧から外す | Delete |
 | 終了 | Ctrl+Q |
 
@@ -58,6 +61,7 @@
 - 時間表示をクリック → 残り時間表示／タイトルバーをダブルクリック → 表示サイズの切り替え
 - プレイリストの右下をドラッグ → 高さを変える
 - 右クリック → メニュー（スキン、表示サイズ、キー操作の一覧など）
+- プレイリストの曲を右クリック → 再生・タグ編集・アルバムアート・ファイルの場所を開く
 - 設定とプレイリストは終了時に自動で保存されます（`~/.config/pyamp/`）
 
 ### ビジュアライザー
@@ -73,6 +77,14 @@ Ctrl+Shift+K、右クリックメニュー、または左上の小さなスペ�
 | H | 操作の説明 |
 | Esc | 全画面をやめる／閉じる |
 
+### タグの編集とアルバムアート
+
+- 曲を選んで **Alt+3**（または曲を右クリック →「タグを編集」）
+- 複数の曲を選ぶと、書き換えた項目だけが全部の曲に入ります（アルバム名を一度にそろえる、など）
+- 画像は「画像を変更…」か、画像ファイルを枠にドラッグして入れられます（MP3 のみ）
+- MP3 は ID3v2.3・UTF-16 で保存するので、Windows や他のプレイヤーでも文字化けしません
+- **Alt+A** で今の曲の画像を表示する窓が開きます。曲に画像がないときは、同じフォルダの `cover.jpg` / `folder.jpg` などを表示します
+
 ### スキン
 
 Winamp 2 用のスキン（`.wsz`）が使えます。[Winamp Skin Museum](https://skins.webamp.org/) などで探して、ダウンロードした `.wsz` を PYAMP の画面にドラッグ＆ドロップしてください。
@@ -87,7 +99,8 @@ Winamp 2 用のスキン（`.wsz`）が使えます。[Winamp Skin Museum](https
 ```bash
 sudo apt install python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
      gstreamer1.0-plugins-good gstreamer1.0-pulseaudio \
-     python3-pyside6.qtwidgets python3-pyside6.qtopengl python3-pyside6.qtopenglwidgets
+     python3-pyside6.qtwidgets python3-pyside6.qtopengl python3-pyside6.qtopenglwidgets \
+     python3-mutagen
 python3 pyamp/main.py            # 起動
 ./packaging/build_deb.sh         # dist/ に DEB ができる
 ```
@@ -104,6 +117,8 @@ python3 pyamp/main.py            # 起動
 | `pyamp/playlist.py` | プレイリスト画面 |
 | `pyamp/jump.py` | 曲にジャンプ（J キー）の検索画面 |
 | `pyamp/trackinfo.py` | 曲の長さ・タグを裏で調べて保存する係 |
+| `pyamp/tagedit.py` | タグとアルバムアートの読み書き（mutagen） |
+| `pyamp/tagwindow.py` | タグ編集の画面とアルバムアートの窓 |
 | `pyamp/textfix.py` | Shift_JIS で書かれた古いタグの文字化けを直す |
 | `pyamp/visualizer.py` | ビジュアライザー（GPU で描く MilkDrop 風の模様） |
 | `pyamp/skinwidget.py` | スキン画像で描く画面の土台（クリック・ドラッグの判定） |
@@ -120,6 +135,7 @@ python3 pyamp/main.py            # 起動
 ## 謝辞
 
 - スキン画像の座標は、Winamp 互換プレイヤー [Webamp](https://github.com/captbaritone/webamp)（MIT ライセンス）の資料を参考にしました
+- タグの読み書きには [mutagen](https://github.com/quodlibet/mutagen) を使っています
 - 音の再生には [GStreamer](https://gstreamer.freedesktop.org/)、画面には [Qt for Python (PySide6)](https://www.qt.io/qt-for-python) を使っています
 
 ## ライセンス

@@ -76,6 +76,7 @@ class MainWindow(QWidget):
         p.error.connect(self._on_error)
 
         self.vis_window = None
+        self.art_window = None
         self._make_shortcuts()
         self._load_settings()
 
@@ -149,6 +150,8 @@ class MainWindow(QWidget):
         m.addAction("フォルダを追加… (Shift+L)", self.playlist.open_folder_dialog)
         m.addAction("曲にジャンプ… (J)", self.jump_to_file)
         m.addAction("ビジュアライザー (Ctrl+Shift+K)", self.open_visualizer)
+        m.addAction("タグを編集… (Alt+3)", lambda: self.edit_tags())
+        m.addAction("アルバムアート (Alt+A)", self.toggle_album_art)
         m.addSeparator()
 
         sm = m.addMenu("スキン")
@@ -200,6 +203,7 @@ class MainWindow(QWidget):
             "Alt+G：イコライザー　Alt+E：プレイリスト\n"
             "J：曲名で探してジャンプ\n"
             "Ctrl+Shift+K：ビジュアライザー（曲に合わせて動く模様）\n"
+            "Alt+3：タグの編集　Alt+A：アルバムアート（曲の画像）\n"
             "Delete：選んだ曲を一覧から外す\n\n"
             "時間表示をクリック：残り時間表示に切り替え\n"
             "スペクトラムをクリック：表示の ON/OFF\n"
@@ -218,6 +222,8 @@ class MainWindow(QWidget):
             "Alt+G": self.toggle_eq, "Alt+E": self.toggle_pl,
             "J": self.jump_to_file,
             "Ctrl+Shift+K": self.open_visualizer,
+            "Alt+3": lambda: self.edit_tags(),
+            "Alt+A": self.toggle_album_art,
             "Left": lambda: self.player.seek(self.player.position() - 5000),
             "Right": lambda: self.player.seek(self.player.position() + 5000),
             "Ctrl+Q": self.close,
@@ -246,6 +252,8 @@ class MainWindow(QWidget):
         self._set_marquee(row)
         self.kbps = self.khz = self.channels = 0
         self.player.load(path)
+        self._art_row = None
+        self._update_art()
         if self.eq_auto and path in self.auto_presets:
             gains, pre = self.auto_presets[path]
             self.set_eq_gains(gains, remember=False)
@@ -305,6 +313,95 @@ class MainWindow(QWidget):
             pl.view.clearSelection()
             pl.view.item(dlg.chosen).setSelected(True)
             self.play_row(dlg.chosen)
+
+    # ==================================================================
+    # タグの編集・アルバムアート
+    # ==================================================================
+    def edit_tags(self, rows=None):
+        """選んだ曲（なければ今の曲）のタグを編集する"""
+        pl = self.playlist
+        if rows is None:
+            rows = pl.selected_rows() or ([pl.current_row()] if pl.current_row() >= 0 else [])
+        paths = [pl.path_at(r) for r in rows if pl.path_at(r)]
+        paths = [p for p in dict.fromkeys(paths) if Path(p).exists()]
+        if not paths:
+            return
+        from tagwindow import TagEditorDialog
+        dlg = TagEditorDialog(self, paths)
+        if not dlg.exec():
+            return
+        import tagedit
+        if not dlg.changes and dlg.cover is tagedit.KEEP:
+            return                       # 何も変えていない
+        self._write_tags(paths, dlg.changes, dlg.cover)
+
+    def _write_tags(self, paths, changes, cover):
+        import tagedit
+        pl = self.playlist
+        cur_row = pl.current_row()
+        cur_path = pl.path_at(cur_row) if cur_row >= 0 else None
+        resume = None
+        # 再生中の曲を書き換えるときは、いったん止めてから書いて、同じ位置から再開する
+        if cur_path in paths and self.player.state() != "stopped":
+            resume = (self.player.position(), self.player.state())
+            self.player.stop()
+        errors = []
+        for path in paths:
+            try:
+                tagedit.write_tags(path, changes, cover)
+            except Exception as ex:
+                errors.append(f"{Path(path).name}：{ex}")
+        # 一覧の表示を新しいタグに合わせる
+        for i in range(pl.count()):
+            path = pl.path_at(i)
+            if path in paths:
+                try:
+                    pl.set_title(i, tagedit.display_title(tagedit.read_tags(path), path))
+                except Exception:
+                    pass
+        self.scanner.request(paths)
+        if resume is not None:
+            pos, state = resume
+            self.play_row(cur_row)
+            QTimer.singleShot(500, lambda: self.player.seek(pos))
+            if state == "paused":
+                QTimer.singleShot(700, self.player.pause)
+        elif cur_row >= 0:
+            self._set_marquee(cur_row)
+        self._update_art()
+        if errors:
+            QMessageBox.warning(self, "タグの編集", "保存できなかった曲があります：\n\n" + "\n".join(errors))
+
+    def toggle_album_art(self):
+        if self.art_window is not None and self.art_window.isVisible():
+            self.art_window.close()
+        else:
+            self.show_album_art()
+
+    def show_album_art(self, row=None):
+        from tagwindow import AlbumArtWindow
+        if self.art_window is None:
+            self.art_window = AlbumArtWindow()
+            self.art_window.edit_requested.connect(lambda: self.edit_tags(
+                [self._art_row] if self._art_row is not None and self._art_row >= 0 else None))
+            self.art_window.closed.connect(self._art_closed)
+        self._art_row = row
+        self._update_art()
+        self.art_window.show()
+        self.art_window.raise_()
+
+    def _art_closed(self):
+        self.art_window = None
+
+    _art_row = None
+
+    def _update_art(self):
+        """アルバムアートの窓が開いていれば、今の曲（または選んだ曲）の画像を出す"""
+        if self.art_window is None:
+            return
+        row = self._art_row if self._art_row is not None else self.playlist.current_row()
+        path = self.playlist.path_at(row) if row is not None and row >= 0 else None
+        self.art_window.show_track(path, self.playlist.title_at(row) if path else "")
 
     def open_visualizer(self):
         """曲に合わせて動く模様の画面を開く（もう開いていれば前に出す）"""
@@ -523,6 +620,8 @@ class MainWindow(QWidget):
     def closeEvent(self, e):
         if self.vis_window is not None:
             self.vis_window.close()
+        if self.art_window is not None:
+            self.art_window.close()
         try:
             self._save_settings()
         finally:
