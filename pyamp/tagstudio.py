@@ -279,7 +279,19 @@ class TagStudio(QWidget):
         f4.addRow("置き換え", self.rep_to)
         f4.addRow(b4)
 
-        for g in (g1, g2, g3, g4):
+        g5 = QGroupBox("曲ごとの音量をそろえる（ReplayGain）")
+        f5 = QVBoxLayout(g5)
+        b5 = QPushButton("音量を解析して、調整値を曲に書き込む")
+        b5.clicked.connect(self.apply_replaygain)
+        n5 = QLabel("曲を最後まで調べて、大きすぎる・小さすぎる曲の「調整値」をタグに書きます"
+                    "（すぐに書き込みます）。PYAMP のメニュー「曲のつなぎ方」→「曲ごとの音量差をそろえる」を"
+                    "ON にすると、この値で音量がそろいます。")
+        n5.setObjectName("Note")
+        n5.setWordWrap(True)
+        f5.addWidget(b5)
+        f5.addWidget(n5)
+
+        for g in (g1, g2, g3, g4, g5):
             lay.addWidget(g)
         lay.addWidget(self._target_note())
         lay.addStretch()
@@ -612,6 +624,61 @@ class TagStudio(QWidget):
             for key in self._keys(self.rep_field):
                 self._set_value(r, key, self.rows[r]["cur"][key].replace(src, dst), ops)
         self._commit(ops, "置き換え")
+
+    def apply_replaygain(self):
+        """選んだ曲（なければ全部）の音量を解析して、ReplayGain の調整値を書き込む"""
+        import threading
+        rows = self.target_rows()
+        if not rows:
+            return
+        if QMessageBox.question(self, "音量をそろえる",
+                                f"{len(rows)}曲の音量を解析して、調整値を曲に書き込みます。よろしいですか？") \
+                != QMessageBox.Yes:
+            return
+        progress = QProgressDialog("音量を解析しています…", "中止", 0, len(rows), self)
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        results, errors, state = {}, [], {"i": 0, "cancel": False}
+
+        def work():                                     # 解析は別スレッドで（画面を止めない）
+            for r in rows:
+                if state["cancel"]:
+                    break
+                path = self.rows[r]["path"]
+                try:
+                    results[path] = TE.analyze_replaygain(path, lambda: state["cancel"])
+                except Exception as ex:
+                    errors.append(f"{Path(path).name}：{ex}")
+                state["i"] += 1
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        while th.is_alive():
+            progress.setValue(state["i"])
+            QApplication.processEvents()
+            if progress.wasCanceled():
+                state["cancel"] = True
+            th.join(0.05)
+        progress.close()
+        # 書き込み（再生中の曲も安全に）
+        def writer(path):
+            TE.write_replaygain(path, *results[path])
+        if self.app is not None:
+            errors += self.app.write_files_safely(list(results), writer)
+        else:
+            for path in results:
+                try:
+                    writer(path)
+                except Exception as ex:
+                    errors.append(f"{Path(path).name}：{ex}")
+        ok = len(results) - len([e for e in errors if e.split("：")[0] in {Path(p).name for p in results}])
+        lines = [f"{Path(p).name}：{g:+.1f} dB" for p, (g, _pk) in list(results.items())[:15]]
+        msg = f"{ok}曲に音量の調整値を書き込みました。\n\n" + "\n".join(lines)
+        if len(results) > 15:
+            msg += f"\n…ほか {len(results) - 15}曲"
+        if errors:
+            msg += "\n\nできなかった曲：\n" + "\n".join(errors[:10])
+        QMessageBox.information(self, "音量をそろえる", msg)
+        self.status.setText(f"音量の調整値：{ok}曲に書き込みました")
 
     def _refresh_previews(self):
         self._preview_fn2tag()

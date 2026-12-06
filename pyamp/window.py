@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox, QVBoxLayout, QWid
 from equalizer import EqualizerPanel
 from jump import JumpDialog
 from main_panel import MainPanel
-from player import Player
+from playback import PlayerPair
 from playlist import PlaylistPanel
 from skin import Skin
 from trackinfo import TrackInfoScanner
@@ -53,7 +53,7 @@ class MainWindow(QWidget):
         self.marquee_text = ""
         self._compact_saved = None
 
-        self.player = Player(self)
+        self.player = PlayerPair(self)    # 2台の再生エンジン（クロスフェード用）
         self.scanner = TrackInfoScanner(TRACKINFO_FILE, self)
         self.main = MainPanel(self)
         self.eq = EqualizerPanel(self)
@@ -77,8 +77,21 @@ class MainWindow(QWidget):
 
         self.vis_window = None
         self.art_window = None
+        self.stream_title = ""          # ネットラジオで今流れている曲名
+        self.crossfade = 0              # クロスフェードの秒数（0 ならすき間なし再生）
+        self.replaygain = False         # 曲ごとの音量差をそろえる
+        self._queued_row = -1
+        p.advanced.connect(self._on_advanced)
+        pm = self.playlist.view.model()
+        for sig in (pm.rowsInserted, pm.rowsRemoved, pm.rowsMoved):
+            sig.connect(lambda *_: QTimer.singleShot(0, self._queue_next))
         self._make_shortcuts()
         self._load_settings()
+
+        # Ubuntu の音楽コントロール（MPRIS）
+        from mpris import Mpris
+        self.mpris = Mpris(self)
+        p.state_changed.connect(lambda _s: self.mpris.update())
 
     # ==================================================================
     # 画面の更新・大きさ
@@ -149,6 +162,7 @@ class MainWindow(QWidget):
         m.addAction("ファイルを開く… (L)", self.open_files)
         m.addAction("フォルダを追加… (Shift+L)", self.playlist.open_folder_dialog)
         m.addAction("曲にジャンプ… (J)", self.jump_to_file)
+        m.addAction("ネットラジオ… (Ctrl+L)", self.open_radio)
         m.addAction("ビジュアライザー (Ctrl+Shift+K)", self.open_visualizer)
         m.addAction("タグを編集… (Alt+3)", lambda: self.edit_tags())
         m.addAction("アルバムアート (Alt+A)", self.toggle_album_art)
@@ -183,8 +197,21 @@ class MainWindow(QWidget):
             zg.addAction(act)
             zm.addAction(act)
 
+        pm_ = m.addMenu("曲のつなぎ方")
+        pg = QActionGroup(pm_)
+        for sec, label in [(0, "すき間なしでつなぐ（ギャップレス）"), (2, "クロスフェード 2秒"),
+                           (4, "クロスフェード 4秒"), (6, "クロスフェード 6秒"), (8, "クロスフェード 8秒")]:
+            act = QAction(label, pm_, checkable=True, checked=(self.crossfade == sec))
+            act.triggered.connect(lambda _=False, sec=sec: self.set_crossfade(sec))
+            pg.addAction(act)
+            pm_.addAction(act)
+        pm_.addSeparator()
+        rg = QAction("曲ごとの音量差をそろえる（ReplayGain）", pm_, checkable=True, checked=self.replaygain)
+        rg.triggered.connect(lambda on: self.set_replaygain(on))
+        pm_.addAction(rg)
         m.addSeparator()
-        for label, checked, fn in [("イコライザー (Alt+G)", self.show_eq, self.toggle_eq),
+        for label, checked, fn in [("シェードモード (Ctrl+W)", self.main.shade, self.toggle_shade),
+                                   ("イコライザー (Alt+G)", self.show_eq, self.toggle_eq),
                                    ("プレイリスト (Alt+E)", self.show_pl, self.toggle_pl),
                                    ("残り時間で表示", self.show_remaining, self._toggle_remaining)]:
             act = QAction(label, m, checkable=True, checked=checked)
@@ -202,14 +229,15 @@ class MainWindow(QWidget):
             "S：シャッフル　R：リピート\n"
             "←/→：5秒戻る/進む　↑/↓：音量\n"
             "Alt+G：イコライザー　Alt+E：プレイリスト\n"
-            "J：曲名で探してジャンプ\n"
+            "J：曲名で探してジャンプ　Ctrl+L：ネットラジオ\n"
             "Ctrl+Shift+K：ビジュアライザー（曲に合わせて動く模様）\n"
             "Alt+3：タグの編集　Alt+A：アルバムアート（曲の画像）\n"
             "Ctrl+T：タグの一括編集（フォルダごと・ファイル名とタグの変換）\n"
             "Delete：選んだ曲を一覧から外す\n\n"
             "時間表示をクリック：残り時間表示に切り替え\n"
             "スペクトラムをクリック：表示の ON/OFF\n"
-            "タイトルバーをダブルクリック：表示サイズの切り替え\n"
+            "タイトルバーをダブルクリック・Ctrl+W：シェードモード（細長い表示）\n"
+            "Ctrl+D：表示サイズ（1倍・2倍・3倍）の切り替え\n"
             "プレイリスト右下をドラッグ：高さを変える\n"
             "右クリック：メニュー（スキン変更など）"))
 
@@ -227,6 +255,9 @@ class MainWindow(QWidget):
             "Alt+3": lambda: self.edit_tags(),
             "Alt+A": self.toggle_album_art,
             "Ctrl+T": lambda: self.open_tag_studio(),
+            "Ctrl+L": self.open_radio,
+            "Ctrl+W": self.toggle_shade,
+            "Ctrl+D": self.cycle_scale,
             "Left": lambda: self.player.seek(self.player.position() - 5000),
             "Right": lambda: self.player.seek(self.player.position() + 5000),
             "Ctrl+Q": self.close,
@@ -251,16 +282,51 @@ class MainWindow(QWidget):
         path = self.playlist.path_at(row)
         if not path:
             return
+        self.player.load(path)
+        self._track_started(row, path)
+
+    def _track_started(self, row, path):
+        """曲が始まったとき（自分で選んだとき・自動で次に移ったとき）の共通の処理"""
+        self.duration = 0
         self.playlist.set_current(row)
         self._set_marquee(row)
         self.kbps = self.khz = self.channels = 0
-        self.player.load(path)
+        self.stream_title = ""
         self._art_row = None
         self._update_art()
+        if hasattr(self, "mpris"):
+            self.mpris.track_changed()
         if self.eq_auto and path in self.auto_presets:
             gains, pre = self.auto_presets[path]
             self.set_eq_gains(gains, remember=False)
             self.set_preamp(pre, remember=False)
+        self._queue_next()
+
+    def _queue_next(self):
+        """次に流す曲を再生エンジンに先に教えておく（すき間なし・クロスフェード用）"""
+        if self._current_is_stream() or self.player.state() == "stopped":
+            self._queued_row = -1
+            self.player.set_next(None)
+            return
+        row = self.playlist.next_row(self.shuffle, self.repeat)
+        self._queued_row = row
+        self.player.set_next(self.playlist.path_at(row) if row >= 0 else None)
+
+    def _on_advanced(self, path):
+        """すき間なし・クロスフェードで自動的に次の曲に移った"""
+        row = self._queued_row
+        if self.playlist.path_at(row) != path:
+            row = next((i for i in range(self.playlist.count()) if self.playlist.path_at(i) == path), -1)
+        if row >= 0:
+            self._track_started(row, path)
+
+    def set_crossfade(self, seconds):
+        self.crossfade = seconds
+        self.player.set_crossfade(seconds)
+
+    def set_replaygain(self, on):
+        self.replaygain = on
+        self.player.set_replaygain(on)
 
     def _set_marquee(self, row):
         self.marquee_text = f"{row + 1}. {self.playlist.title_at(row)}"
@@ -344,27 +410,15 @@ class MainWindow(QWidget):
             QMessageBox.warning(self, "タグの編集", "保存できなかった曲があります：\n\n" + "\n".join(errors))
 
     def write_tags_many(self, changes_by_path, cover=None):
-        """{ファイル: {項目: 値}} をまとめて書き込む。保存できなかった曲の説明のリストを返す。
-        再生中の曲を書き換えるときは、いったん止めて書いて、同じ位置から再開する"""
+        """{ファイル: {項目: 値}} をまとめて書き込む。保存できなかった曲の説明のリストを返す"""
         import tagedit
         if cover is None:
             cover = tagedit.KEEP
-        pl = self.playlist
-        paths = list(changes_by_path)
-        cur_row = pl.current_row()
-        cur_path = pl.path_at(cur_row) if cur_row >= 0 else None
-        resume = None
-        if cur_path in changes_by_path and self.player.state() != "stopped":
-            resume = (self.player.position(), self.player.state())
-            self.player.stop()
-        errors = []
-        for path, changes in changes_by_path.items():
-            try:
-                tagedit.write_tags(path, changes, cover)
-            except Exception as ex:
-                errors.append(f"{Path(path).name}：{ex}")
+        errors = self.write_files_safely(list(changes_by_path),
+                                         lambda path: tagedit.write_tags(path, changes_by_path[path], cover))
         # 一覧の表示を新しいタグに合わせる
-        wanted = set(paths)
+        wanted = set(changes_by_path)
+        pl = self.playlist
         for i in range(pl.count()):
             path = pl.path_at(i)
             if path in wanted:
@@ -372,16 +426,35 @@ class MainWindow(QWidget):
                     pl.set_title(i, tagedit.display_title(tagedit.read_tags(path), path))
                 except Exception:
                     pass
-        self.scanner.request(paths)
+        cur = pl.current_row()
+        if cur >= 0:
+            self._set_marquee(cur)
+        self._update_art()
+        return errors
+
+    def write_files_safely(self, paths, writer):
+        """曲のファイルを書き換える。再生中の曲が含まれるときは、いったん止めて書いて、同じ位置から再開する。
+        writer(ファイル) を順に呼び、うまくいかなかった曲の説明のリストを返す"""
+        pl = self.playlist
+        cur_row = pl.current_row()
+        cur_path = pl.path_at(cur_row) if cur_row >= 0 else None
+        resume = None
+        if cur_path in set(paths) and self.player.state() != "stopped":
+            resume = (self.player.position(), self.player.state())
+            self.player.stop()
+        errors = []
+        for path in paths:
+            try:
+                writer(path)
+            except Exception as ex:
+                errors.append(f"{Path(path).name}：{ex}")
+        self.scanner.request([p for p in paths if Path(p).exists()])
         if resume is not None:
             pos, state = resume
             self.play_row(cur_row)
             QTimer.singleShot(500, lambda: self.player.seek(pos))
             if state == "paused":
                 QTimer.singleShot(700, self.player.pause)
-        elif cur_row >= 0:
-            self._set_marquee(cur_row)
-        self._update_art()
         return errors
 
     def edit_tags_for_paths(self, paths):
@@ -406,6 +479,24 @@ class MainWindow(QWidget):
             if old in self.auto_presets:
                 self.auto_presets[new] = self.auto_presets.pop(old)
         self.scanner.request(list(mapping.values()))
+
+    def open_radio(self):
+        from radio import RadioDialog
+        if getattr(self, "_radio", None) is None:
+            self._radio = RadioDialog(self)
+        self._radio.show()
+        self._radio.raise_()
+        self._radio.activateWindow()
+
+    def play_urls(self, entries, play=True):
+        """ネットラジオ [(URL, 名前)] をプレイリストの最後に入れて、最初の局を再生する"""
+        start = self.playlist.count()
+        if self.playlist.add_urls(entries) and play:
+            self.play_row(start)
+
+    def _current_is_stream(self):
+        from playlist import is_url
+        return is_url(self.playlist.path_at(self.playlist.current_row()) or "")
 
     def play_paths(self, paths):
         """曲をプレイリストの最後に入れて、その最初の曲を再生する"""
@@ -485,6 +576,8 @@ class MainWindow(QWidget):
         self.volume = max(0, min(100, v))
         self.player.set_volume(self.volume)
         self.main.update()
+        if hasattr(self, "mpris"):
+            self.mpris.update()
 
     def set_balance(self, b):
         self.balance = max(-100, min(100, b))
@@ -494,10 +587,14 @@ class MainWindow(QWidget):
     def toggle_shuffle(self):
         self.shuffle = not self.shuffle
         self.main.update()
+        self.mpris.update()
+        self._queue_next()
 
     def toggle_repeat(self):
         self.repeat = not self.repeat
         self.main.update()
+        self.mpris.update()
+        self._queue_next()
 
     def _toggle_remaining(self):
         self.show_remaining = not self.show_remaining
@@ -509,6 +606,11 @@ class MainWindow(QWidget):
 
     def toggle_pl(self, show=None):
         self.show_pl = (not self.show_pl) if show is None else show
+        self.fit_window()
+
+    def toggle_shade(self):
+        """シェードモード（メイン画面を細長くする）の切り替え。Winamp と同じ Ctrl+W"""
+        self.main.set_shade(not self.main.shade)
         self.fit_window()
 
     def toggle_compact(self):
@@ -569,6 +671,7 @@ class MainWindow(QWidget):
         if first:
             self._set_marquee(self.playlist.current_row())
             self.playlist.set_duration(self.playlist.current_row(), dur)
+            self.mpris.update()
         self.main.update_logical(24, 26, 80, 14)    # 時間
         self.main.update_logical(16, 72, 248, 10)   # シークバー
         if self.show_pl:
@@ -577,9 +680,17 @@ class MainWindow(QWidget):
 
     def _on_title(self, title):
         row = self.playlist.current_row()
+        if row >= 0 and self._current_is_stream():
+            # ネットラジオ：局名はそのまま、今流れている曲名を横に出す
+            self.stream_title = title
+            self.marquee_text = f"{row + 1}. {self.playlist.title_at(row)} ― {title}"
+            self.main.update()
+            self.mpris.update()
+            return
         if row >= 0:
             self.playlist.set_title(row, title)
             self._set_marquee(row)
+            self.mpris.update()
 
     def _on_info(self, kbps, khz, channels):
         self.kbps, self.khz, self.channels = kbps, khz, channels
@@ -597,6 +708,8 @@ class MainWindow(QWidget):
         name = self.playlist.title_at(self.playlist.current_row())
         self.marquee_text = f"再生できません: {name} ({message})"
         self.main.update()
+        if self._current_is_stream():
+            return            # ネットラジオは次へ進まない（別の局を選んでもらう）
         QTimer.singleShot(1500, self._on_finished)
 
     # ==================================================================
@@ -647,6 +760,10 @@ class MainWindow(QWidget):
         self.eq_on = s.get("eq_on", True)
         self.player.set_eq_enabled(self.eq_on)
         self.eq_auto = s.get("eq_auto", False)
+        self.set_crossfade(s.get("crossfade", 0))
+        if s.get("shade", False):
+            self.main.set_shade(True)
+        self.set_replaygain(s.get("replaygain", False))
         self.auto_presets = {k: tuple(v) for k, v in s.get("auto_presets", {}).items()}
         self.show_eq = s.get("show_eq", False)
         self.show_pl = s.get("show_pl", True)
@@ -669,6 +786,7 @@ class MainWindow(QWidget):
             "shuffle": self.shuffle, "repeat": self.repeat, "remaining": self.show_remaining,
             "eq": self.eq_gains, "preamp": self.preamp, "eq_on": self.eq_on,
             "eq_auto": self.eq_auto, "auto_presets": self.auto_presets,
+            "crossfade": self.crossfade, "replaygain": self.replaygain, "shade": self.main.shade,
             "show_eq": self.show_eq, "show_pl": self.show_pl,
             "playlist_rows": self.playlist.rows,
             "current": self.playlist.current_row(),
@@ -688,5 +806,6 @@ class MainWindow(QWidget):
         try:
             self._save_settings()
         finally:
+            self.mpris.close()
             self.player.shutdown()
         super().closeEvent(e)

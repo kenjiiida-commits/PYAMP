@@ -9,6 +9,7 @@
                           ↑ この部分を自分で組み立てて playbin に差し込んでいます
 """
 import re
+import threading
 from collections import deque
 
 import gi
@@ -35,6 +36,7 @@ class Player(QObject):
     finished = Signal()                  # 曲の最後まで再生した
     error = Signal(str)
     info_changed = Signal(int, int, int)  # ビットレート(kbps), サンプリング周波数(kHz), チャンネル数
+    advanced = Signal(str)               # すき間なしで次の曲に切り替わった（その曲のファイル）
 
     SPECTRUM_BANDS = 256   # 解析する周波数帯の数（画面側で約20本にまとめます）
     THRESHOLD_DB = -80     # これより小さい音は無音扱い
@@ -57,6 +59,7 @@ class Player(QObject):
 
         # --- 自作の音声フィルター部分を組み立てる ---
         conv_in = Gst.ElementFactory.make("audioconvert", None)
+        self._rg = Gst.ElementFactory.make("volume", "replaygain")   # 曲ごとの音量差をそろえる係
         self._preamp = Gst.ElementFactory.make("volume", "preamp")
         self._eq = Gst.ElementFactory.make("equalizer-nbands", "eq")
         self._spectrum = Gst.ElementFactory.make("spectrum", "spectrum")
@@ -84,7 +87,7 @@ class Player(QObject):
             self._bands.append(band)
 
         fbin = Gst.Bin.new("audio_filter")
-        chain = [conv_in, self._preamp, self._eq, self._spectrum, self._panorama, conv_out]
+        chain = [conv_in, self._rg, self._preamp, self._eq, self._spectrum, self._panorama, conv_out]
         for el in chain:
             fbin.add(el)
         for a, b in zip(chain, chain[1:]):
@@ -104,6 +107,19 @@ class Player(QObject):
         self._eq_enabled = True
         self._kbps = self._khz = self._channels = 0
 
+        # 音量 = 音量つまみ × フェード（クロスフェード用）
+        self._vol = 0.64
+        self._fade = 1.0
+        # ReplayGain（曲のタグに書かれた「音量の調整値」）
+        self._rg_enabled = False
+        self._rg_gain = self._rg_peak = None
+
+        # すき間なし再生：曲が終わる直前に GStreamer が呼ぶ。そこで次の曲を渡す
+        self._next_lock = threading.Lock()
+        self._next_path = None
+        self._pending_next = None
+        self._playbin.connect("about-to-finish", self._about_to_finish)
+
     # ------------------------------------------------------------------
     # 画面から呼ぶ操作
     # ------------------------------------------------------------------
@@ -112,7 +128,12 @@ class Player(QObject):
         self._playbin.set_state(Gst.State.NULL)
         self._spectrum_queue.clear()
         self._kbps = self._khz = self._channels = 0
-        self._playbin.set_property("uri", Gst.filename_to_uri(path))
+        self._rg_gain = self._rg_peak = None
+        self._apply_rg()
+        with self._next_lock:
+            self._pending_next = None
+        uri = path if "://" in path else Gst.filename_to_uri(path)   # ネットラジオは URL のまま
+        self._playbin.set_property("uri", uri)
         self._playbin.set_state(Gst.State.PLAYING)
         self._set_state("playing")
 
@@ -152,7 +173,44 @@ class Player(QObject):
     def set_volume(self, percent: int):
         """音量 0〜100"""
         v = max(0, min(100, percent)) / 100
-        self._playbin.set_property("volume", v ** 2)  # 耳の感じ方に合わせて2乗
+        self._vol = v ** 2                           # 耳の感じ方に合わせて2乗
+        self._apply_volume()
+
+    def set_fade(self, f: float):
+        """クロスフェード用の音量の倍率（0〜1）"""
+        self._fade = max(0.0, min(1.0, f))
+        self._apply_volume()
+
+    def _apply_volume(self):
+        self._playbin.set_property("volume", self._vol * self._fade)
+
+    def set_replaygain(self, enabled: bool):
+        self._rg_enabled = enabled
+        self._apply_rg()
+
+    def _apply_rg(self):
+        """タグの調整値で音量を合わせる。音が割れないよう、ピーク値も見て上げすぎない"""
+        gain = 1.0
+        if self._rg_enabled and self._rg_gain is not None:
+            gain = 10 ** (self._rg_gain / 20)
+            if self._rg_peak and self._rg_peak > 0:
+                gain = min(gain, 1.0 / self._rg_peak)
+        self._rg.set_property("volume", gain)
+
+    def set_next(self, path):
+        """次に流す曲（すき間なし再生用）。None なら次はなし"""
+        with self._next_lock:
+            self._next_path = path
+
+    def _about_to_finish(self, playbin):
+        # ここは GStreamer の別スレッドで呼ばれる
+        with self._next_lock:
+            path = self._next_path
+            if not path:
+                return
+            self._pending_next = path
+            self._next_path = None
+        playbin.set_property("uri", path if "://" in path else Gst.filename_to_uri(path))
 
     def set_preamp(self, db: float):
         self._preamp.set_property("volume", 10 ** (db / 20))
@@ -210,8 +268,23 @@ class Player(QObject):
             self._playbin.set_state(Gst.State.NULL)
             self._set_state("stopped")
             self.error.emit(err.message)
+        elif t == Gst.MessageType.STREAM_START:
+            with self._next_lock:
+                path, self._pending_next = self._pending_next, None
+            if path:                               # すき間なしで次の曲に移った
+                self._spectrum_queue.clear()
+                self._kbps = self._khz = self._channels = 0
+                self._rg_gain = self._rg_peak = None
+                self._apply_rg()
+                self.advanced.emit(path)
+                QTimer.singleShot(400, self._read_audio_format)
         elif t == Gst.MessageType.TAG:
             taglist = msg.parse_tag()
+            ok_g, rg_gain = taglist.get_double("replaygain-track-gain")
+            if ok_g:
+                ok_p, rg_peak = taglist.get_double("replaygain-track-peak")
+                self._rg_gain, self._rg_peak = rg_gain, (rg_peak if ok_p else None)
+                self._apply_rg()
             for key in ("bitrate", "nominal-bitrate"):
                 ok_b, bitrate = taglist.get_uint(key)
                 if ok_b and bitrate:

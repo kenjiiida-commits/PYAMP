@@ -20,6 +20,10 @@
 - **アルバムアート**（Alt+A）：曲に入っている画像を表示。画像の変更・削除・保存も
 - **タグの一括編集**（Ctrl+T、EasyTAG 風）：フォルダごと表で編集、ファイル名→タグ、タグ→ファイル名、トラック番号の振り直しなど
 - **ビジュアライザー**（Ctrl+Shift+K）：曲に合わせて動く MilkDrop 風の模様。8種類、全画面対応
+- **Ubuntu の音楽コントロール対応**：通知エリアの音楽コントロール・キーボードの再生キーで操作、曲名とアルバムアートも表示
+- **ネットラジオ**（Ctrl+L）：世界・日本のネットラジオ局を探して再生
+- **曲をなめらかにつなぐ**：すき間なし再生、クロスフェード、曲ごとの音量差をそろえる（ReplayGain）
+- **シェードモード**（Ctrl+W）：Winamp の細長い表示
 - **Winamp と同じキー操作**：Z / X / C / V / B など
 
 ![ビジュアライザー](docs/images/visualizer.png)
@@ -32,7 +36,7 @@
 2. 端末で、ダウンロードしたフォルダに移動して実行
 
    ```bash
-   sudo apt install ./pyamp_1.5.0_all.deb
+   sudo apt install ./pyamp_1.6.0_all.deb
    ```
 
    （ファイルをダブルクリックして「アプリセンター」からインストールしても OK です）
@@ -56,15 +60,46 @@
 | タグの編集 | Alt+3 |
 | アルバムアート（曲の画像） | Alt+A |
 | タグの一括編集（EasyTAG 風） | Ctrl+T |
+| ネットラジオ | Ctrl+L |
+| シェードモード（細長い表示） | Ctrl+W |
+| 表示サイズ（1倍・2倍・3倍） | Ctrl+D |
 | 選んだ曲を一覧から外す | Delete |
 | 終了 | Ctrl+Q |
 
 - 曲やフォルダを **プレイリストにドラッグ** → 追加／**メイン画面にドラッグ** → 入れ替えてすぐ再生
-- 時間表示をクリック → 残り時間表示／タイトルバーをダブルクリック → 表示サイズの切り替え
+- 時間表示をクリック → 残り時間表示／タイトルバーをダブルクリック → シェードモード（細長い表示）
 - プレイリストの右下をドラッグ → 高さを変える
 - 右クリック → メニュー（スキン、表示サイズ、キー操作の一覧など）
 - プレイリストの曲を右クリック → 再生・タグ編集・アルバムアート・ファイルの場所を開く
 - 設定とプレイリストは終了時に自動で保存されます（`~/.config/pyamp/`）
+
+### Ubuntu の音楽コントロール
+
+PYAMP で再生すると、画面上の通知エリア（時計のところ）の音楽コントロールに曲名・アーティスト・アルバムアートが出て、そこから再生・一時停止・次の曲の操作ができます。キーボードの再生キー（メディアキー）も使えます。
+
+### ネットラジオ
+
+**Ctrl+L**（または右クリック →「ネットラジオ…」）で開きます。
+
+- 「局を探す」：国・ジャンル・名前で探して、ダブルクリックで再生（最初は日本の人気局を表示）
+- 「URL を開く」：放送の URL や .pls / .m3u の URL を入れて再生
+- 流れている曲名は、曲名の欄に「局名 ― 曲名」と出ます
+- プレイリストを保存すると局名も一緒に残ります
+- 局の情報は [Radio Browser](https://www.radio-browser.info/) を使っています。AAC の局や HLS の局を聴くには `gstreamer1.0-libav` / `gstreamer1.0-plugins-bad` が必要です（DEB でインストールすると自動で入ります）
+
+### 曲のつなぎ方
+
+右クリック →「曲のつなぎ方」で選びます。
+
+- **すき間なしでつなぐ（ギャップレス）**：ライブ盤やつながった曲も途切れずに流れます（標準）
+- **クロスフェード 2〜8秒**：曲の終わりと次の曲の始まりを重ねて、なめらかに入れ替えます
+- **曲ごとの音量差をそろえる（ReplayGain）**：曲に書かれた「音量の調整値」で大きさをそろえます。調整値がない曲は、タグの一括編集の窓 →「一括処理」→「音量を解析して、調整値を曲に書き込む」で書き込めます
+
+### シェードモード
+
+**Ctrl+W** かタイトルバーのダブルクリックで、メイン画面が Winamp と同じ細長い表示になります（ミニ・スペクトラム、時間、再生ボタン、再生位置）。もう一度で元に戻ります。
+
+![シェードモード](docs/images/shade.png)
 
 ### ビジュアライザー
 
@@ -116,7 +151,7 @@ Winamp 2 用のスキン（`.wsz`）が使えます。[Winamp Skin Museum](https
 sudo apt install python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
      gstreamer1.0-plugins-good gstreamer1.0-pulseaudio \
      python3-pyside6.qtwidgets python3-pyside6.qtopengl python3-pyside6.qtopenglwidgets \
-     python3-mutagen
+     python3-mutagen gstreamer1.0-libav gstreamer1.0-plugins-bad
 python3 pyamp/main.py            # 起動
 ./packaging/build_deb.sh         # dist/ に DEB ができる
 ```
@@ -127,7 +162,10 @@ python3 pyamp/main.py            # 起動
 |---|---|
 | `pyamp/main.py` | 起動するところ |
 | `pyamp/window.py` | 全体のまとめ役。ボタンの動作・キー操作・メニュー・設定の保存 |
-| `pyamp/player.py` | 再生エンジン（GStreamer）。再生・EQ・バランス・スペクトラム解析 |
+| `pyamp/player.py` | 再生エンジン（GStreamer）。再生・EQ・バランス・スペクトラム解析・すき間なし再生・ReplayGain |
+| `pyamp/playback.py` | 2台の再生エンジンを交代で使う係（クロスフェード） |
+| `pyamp/mpris.py` | Ubuntu の音楽コントロール（MPRIS / D-Bus）対応 |
+| `pyamp/radio.py` | ネットラジオ（Radio Browser で局を探す・URL を開く） |
 | `pyamp/main_panel.py` | メイン画面（時間・曲名・スペクトラム・ボタン・スライダー） |
 | `pyamp/equalizer.py` | イコライザー画面とプリセット |
 | `pyamp/playlist.py` | プレイリスト画面 |
@@ -153,6 +191,7 @@ python3 pyamp/main.py            # 起動
 ## 謝辞
 
 - スキン画像の座標は、Winamp 互換プレイヤー [Webamp](https://github.com/captbaritone/webamp)（MIT ライセンス）の資料を参考にしました
+- ネットラジオの局の情報は [Radio Browser](https://www.radio-browser.info/) を使っています
 - タグの読み書きには [mutagen](https://github.com/quodlibet/mutagen) を使っています
 - 音の再生には [GStreamer](https://gstreamer.freedesktop.org/)、画面には [Qt for Python (PySide6)](https://www.qt.io/qt-for-python) を使っています
 

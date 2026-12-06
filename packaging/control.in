@@ -5,11 +5,11 @@ Priority: optional
 Architecture: all
 Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Depends: python3, python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-pulseaudio, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-pyside6.qtopengl, python3-pyside6.qtopenglwidgets, python3-mutagen, libxcb-cursor0
-Recommends: qt6-wayland, fonts-noto-cjk
+Recommends: qt6-wayland, fonts-noto-cjk, gstreamer1.0-libav, gstreamer1.0-plugins-bad
 Homepage: https://github.com/kenjiiida-commits/PYAMP
 Description: Winamp 2 style music player for Ubuntu
  PYAMP is a classic Winamp 2 style music player for Ubuntu.
- It supports Winamp skins (.wsz), a 10-band equalizer, a playlist with
- drag and drop, jump to file, MP3 tag editing with album art, an
- EasyTAG-like batch tag editor (filename to tag, tag to filename),
- and a MilkDrop-like visualizer. Winamp keyboard shortcuts work too.
+ It supports Winamp skins (.wsz) and windowshade mode, a 10-band
+ equalizer, gapless playback, crossfade and ReplayGain, internet radio,
+ Ubuntu media controls (MPRIS), MP3 tag editing with album art, an
+ EasyTAG-like batch tag editor and a MilkDrop-like visualizer.

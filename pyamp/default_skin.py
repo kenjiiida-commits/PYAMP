@@ -123,6 +123,8 @@ def grooves(p, x, y, w, rows=(4, 7, 10)):
 
 
 def title_bar(p, x, y, w, text, active, h=14):
+    if not text:
+        text = " "
     top, bottom = (QColor("#566079"), QColor("#2b303b")) if active else (QColor("#3d414b"), QColor("#2a2d33"))
     for i in range(h):
         t = i / (h - 1)
@@ -150,6 +152,9 @@ def small_button(p, x, y, kind, pressed):
     elif kind == "shade":
         p.fillRect(x + 2 + o, y + 2 + o, 5, 1, c)
         p.fillRect(x + 2 + o, y + 6 + o, 5, 1, c)
+    elif kind == "unshade":
+        p.fillRect(x + 2 + o, y + 2 + o, 5, 5, c)
+        p.fillRect(x + 3 + o, y + 3 + o, 3, 3, FACE_DOWN if pressed else FACE)
     elif kind == "options":
         for i in range(3):
             p.fillRect(x + 2 + o, y + 2 + i * 2 + o, 5, 1, c)
@@ -194,8 +199,46 @@ def make_titlebar():
         small_button(p, x, y + 9, kind, True)
     small_button(p, 0, 18, "shade", False)
     small_button(p, 9, 18, "shade", True)
+    small_button(p, 0, 27, "unshade", False)
+    small_button(p, 9, 27, "unshade", True)
+    # シェードモードの背景（y=29 が選択中、y=42 が非選択）
+    for y, active in ((29, True), (42, False)):
+        title_bar(p, 27, y, 275, "", active)
+        x0 = 27
+        sunken(p, x0 + 78, y + 3, 40, 8)             # ミニ・スペクトラムの窓
+        sunken(p, x0 + 120, y + 2, 38, 10)           # 時間の窓
+        for i, kind in enumerate(["prev", "play", "pause", "stop", "next", "eject"]):
+            bx = x0 + [169, 176, 186, 195, 204, 215][i]
+            _tiny_icon(p, kind, bx, y + 3, ICON if active else LABEL)
+        for kind, x in [("options", 6), ("min", 244), ("unshade", 254), ("close", 264)]:
+            small_button(p, x0 + x, y + 3, kind, False)
+    # シェードの再生位置バー（17×7）とつまみ（3×7）
+    sunken(p, 0, 36, 17, 7, QColor("#0d0f13"))
+    for x, c in ((17, THUMB), (20, GOLD), (23, THUMB)):
+        p.fillRect(x, 36, 3, 7, c)
+        p.fillRect(x, 36, 3, 1, LIGHT)
     p.end()
     return img
+
+
+def _tiny_icon(p, kind, x, y, c):
+    """シェードモードの小さな再生ボタンの絵（幅 7〜10、高さ 8）"""
+    if kind == "prev":
+        p.fillRect(x + 1, y + 1, 1, 6, c)
+        poly(p, c, (x + 2, y + 4), (x + 6, y + 1), (x + 6, y + 7))
+    elif kind == "play":
+        poly(p, c, (x + 3, y + 1), (x + 3, y + 7), (x + 7, y + 4))
+    elif kind == "pause":
+        p.fillRect(x + 2, y + 1, 2, 6, c)
+        p.fillRect(x + 5, y + 1, 2, 6, c)
+    elif kind == "stop":
+        p.fillRect(x + 2, y + 1, 5, 6, c)
+    elif kind == "next":
+        poly(p, c, (x + 6, y + 4), (x + 2, y + 1), (x + 2, y + 7))
+        p.fillRect(x + 7, y + 1, 1, 6, c)
+    elif kind == "eject":
+        poly(p, c, (x + 5, y + 1), (x + 2, y + 4), (x + 8, y + 4))
+        p.fillRect(x + 2, y + 6, 7, 1, c)
 
 
 def _transport_icon(p, kind, x, y, c):

@@ -22,10 +22,20 @@ DUR_ROLE = Qt.UserRole + 3       # 曲の長さ（ミリ秒）。まだ分から
 TOP_H, BOTTOM_H, ROW_STEP = 20, 38, 29
 
 
+STREAM_TITLES = {}   # ネットラジオの名前 {URL: [名前, ...]}（同じURLが何度出てきても順番どおりに使う）
+
+
+def is_url(path):
+    return isinstance(path, str) and path.startswith(("http://", "https://"))
+
+
 def expand_paths(paths):
     """フォルダが混じっていたら中の音楽ファイルを全部（サブフォルダも）探して並べる"""
     result = []
     for p in paths:
+        if is_url(str(p)):
+            result.append(str(p))
+            continue
         p = Path(p)
         if p.is_dir():
             files = [f for f in p.rglob("*") if f.is_file() and f.suffix.lower() in AUDIO_EXTS]
@@ -40,10 +50,20 @@ def expand_paths(paths):
 def read_m3u(path):
     base = Path(path).parent
     files = []
+    title = None
     for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
         line = line.strip()
+        if line.startswith("#EXTINF:"):
+            title = line.split(",", 1)[1].strip() if "," in line else None
+            continue
         if not line or line.startswith("#"):
             continue
+        if is_url(line):
+            STREAM_TITLES.setdefault(line, []).append(title or line)
+            files.append(line)
+            title = None
+            continue
+        title = None
         f = Path(line)
         if not f.is_absolute():
             f = base / f
@@ -393,6 +413,8 @@ class PlaylistPanel(SkinWidget):
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
         path = self.path_at(row)
+        if path and is_url(path):
+            return
         if path:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
@@ -438,12 +460,23 @@ class PlaylistPanel(SkinWidget):
         for i, f in enumerate(files):
             item = QListWidgetItem()
             item.setData(PATH_ROLE, f)
-            item.setData(TITLE_ROLE, Path(f).stem)
-            item.setData(DUR_ROLE, None)
+            if is_url(f):                                   # ネットラジオ：名前、長さなし
+                names = STREAM_TITLES.get(f)
+                item.setData(TITLE_ROLE, names.pop(0) if names else f)
+                item.setData(DUR_ROLE, -1)
+            else:
+                item.setData(TITLE_ROLE, Path(f).stem)
+                item.setData(DUR_ROLE, None)
             self.view.insertItem(row + i, item)
         self._renumber()
-        self.app.scanner.request(files)
+        self.app.scanner.request([f for f in files if not is_url(f)])
         return len(files)
+
+    def add_urls(self, entries, row=-1):
+        """[(URL, 名前), ...] を追加する"""
+        for url, title in entries:
+            STREAM_TITLES.setdefault(url, []).append(title)
+        return self.add_paths([u for u, _ in entries], row)
 
     def remove_selected(self):
         for item in self.view.selectedItems():
@@ -602,7 +635,13 @@ class PlaylistPanel(SkinWidget):
 
     def save_m3u(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_text("#EXTM3U\n" + "\n".join(self.paths()) + "\n", encoding="utf-8")
+        lines = ["#EXTM3U"]
+        for i in range(self.view.count()):
+            p = self.path_at(i)
+            if is_url(p):                     # ネットラジオは名前も残す
+                lines.append(f"#EXTINF:-1,{self.title_at(i)}")
+            lines.append(p)
+        Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _mmss(ms):

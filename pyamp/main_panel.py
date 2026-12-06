@@ -5,6 +5,7 @@ from PySide6.QtCore import QRect, QTimer
 
 from skinwidget import Button, Drag, SkinWidget
 from sprites import MAIN_POS as P
+from sprites import SHADE_POS as SP
 
 
 def time_digits(ms):
@@ -82,7 +83,7 @@ class MainPanel(SkinWidget):
         self.buttons = [
             btn(QRect(*P["OPTIONS"], 9, 9), None, "OPTIONS_P", self._options, tip="メニュー"),
             btn(QRect(*P["MINIMIZE"], 9, 9), None, "MINIMIZE_P", lambda: a.showMinimized(), tip="最小化"),
-            btn(QRect(*P["SHADE"], 9, 9), None, "SHADE_P", a.toggle_compact, tip="EQ・プレイリストをまとめて隠す/出す"),
+            btn(QRect(*P["SHADE"], 9, 9), None, "SHADE_P", a.toggle_shade, tip="シェードモード（細長い表示） (Ctrl+W)"),
             btn(QRect(*P["CLOSE"], 9, 9), None, "CLOSE_P", a.close, tip="閉じる"),
             btn(QRect(*P["PREV"], 23, 18), "PREV", "PREV_P", a.prev_track, tip="前の曲 (Z)"),
             btn(QRect(*P["PLAY"], 23, 18), "PLAY", "PLAY_P", a.play, tip="再生 (X)"),
@@ -108,15 +109,90 @@ class MainPanel(SkinWidget):
             Drag(QRect(px, py, pw, ph), self._seek_start, self._seek_move, self._seek_end, "再生位置 (←→)"),
         ]
 
+        # --- シェードモード（細長い表示）のボタンとつまみ ---
+        self.shade = False
+        self._normal_hits = (self.buttons, self.drags)
+        self._shade_hits = ([
+            btn(QRect(*P["OPTIONS"], 9, 9), None, "OPTIONS_P", self._options, tip="メニュー"),
+            btn(QRect(*P["MINIMIZE"], 9, 9), None, "MINIMIZE_P", lambda: a.showMinimized(), tip="最小化"),
+            btn(QRect(*P["SHADE"], 9, 9), "UNSHADE", "UNSHADE_P", a.toggle_shade, tip="元の大きさに戻す (Ctrl+W)"),
+            btn(QRect(*P["CLOSE"], 9, 9), None, "CLOSE_P", a.close, tip="閉じる"),
+            btn(QRect(*SP["PREV"]), None, None, a.prev_track, tip="前の曲 (Z)"),
+            btn(QRect(*SP["PLAY"]), None, None, a.play, tip="再生 (X)"),
+            btn(QRect(*SP["PAUSE"]), None, None, a.pause, tip="一時停止 (C)"),
+            btn(QRect(*SP["STOP"]), None, None, a.stop, tip="停止 (V)"),
+            btn(QRect(*SP["NEXT"]), None, None, a.next_track, tip="次の曲 (B)"),
+            btn(QRect(*SP["EJECT"]), None, None, a.open_files, tip="ファイルを開く (L)"),
+        ], [Drag(QRect(*SP["POS"]), self._sseek_move, self._sseek_move, self._sseek_end, "再生位置")])
+        self._sseek_x = None
+
         self._anim = QTimer(self)        # スペクトラムと曲名スクロールのアニメーション
         self._anim.timeout.connect(self._tick)
         self._anim.start(30)
         self._tick_count = 0
 
     # ------------------------------------------------------------------
+    # シェードモード
+    # ------------------------------------------------------------------
+    def logical_size(self):
+        return 275, (14 if getattr(self, "shade", False) else 116)
+
+    def set_shade(self, on):
+        self.shade = on
+        self.buttons, self.drags = self._shade_hits if on else self._normal_hits
+        self.update_size()
+        self.update()
+
+    def _paint_shade(self, p, skin):
+        a = self.app
+        state = a.player.state()
+        skin.draw(p, "SHADE_BG_ACTIVE" if self.active else "SHADE_BG", 0, 0)
+        # ミニ・スペクトラム（38×5）
+        x0, y0, w, h = SP["VIS"]
+        c = skin.viscolors
+        p.fillRect(x0, y0, w, h, c[0])
+        if self.vis_on:
+            for i in range(Visualizer.BARS):
+                hgt = min(h, round(self.vis.levels[i] / Visualizer.HEIGHT * h))
+                for y in range(h - hgt, h):
+                    p.fillRect(x0 + i * 2, y0 + y, 1, 1, c[2 + y * 3])
+        # 時間
+        if state != "stopped" and (state == "playing" or self._blink):
+            ms = a.position
+            if a.show_remaining and a.duration > 0:
+                ms = a.duration - a.position
+                skin.draw_text(p, "-", *SP["MINUS"])
+            sec = int(max(0, ms) // 1000)
+            skin.draw_text(p, f"{min(99, sec // 60):02d}:{sec % 60:02d}", *SP["TIME"])
+        # 再生位置
+        px, py, pw, _ph = SP["POS"]
+        if state != "stopped" and a.duration > 0:
+            skin.draw(p, "SHADE_POS_BG", px, py)
+            tx = self._sseek_x if self._sseek_x is not None else round(a.position / a.duration * (pw - 3))
+            frac = tx / (pw - 3)
+            name = "SHADE_POS_THUMB_L" if frac < 0.33 else ("SHADE_POS_THUMB_R" if frac > 0.66 else "SHADE_POS_THUMB")
+            skin.draw(p, name, px + tx, py)
+        self.draw_buttons(p, skin)
+
+    def _sseek_move(self, x, y):
+        if self.app.player.state() == "stopped" or self.app.duration <= 0:
+            return
+        self._sseek_x = max(0, min(SP["POS"][2] - 3, x - SP["POS"][0] - 1))
+        self.update()
+
+    def _sseek_end(self, x, y):
+        if self._sseek_x is not None:
+            self.app.player.seek(int(self.app.duration * self._sseek_x / (SP["POS"][2] - 3)))
+        self._sseek_x = None
+        self.update()
+
+    # ------------------------------------------------------------------
     # 描画
     # ------------------------------------------------------------------
     def paint(self, p, skin):
+        if self.shade:
+            self._paint_shade(p, skin)
+            return
         a = self.app
         state = a.player.state()
         skin.draw(p, "MAIN_BG", 0, 0)
@@ -222,6 +298,11 @@ class MainPanel(SkinWidget):
     # ------------------------------------------------------------------
     def _tick(self):
         self._tick_count += 1
+        if self.shade:                        # シェードモードは小さいので全部描き直す
+            self.vis.step()
+            if self._tick_count % 2 == 0:
+                self.update()
+            return
         if self.vis.step() or self.app.player.state() == "playing":
             self.update_logical(*P["VIS"])
         if self._tick_count % 2 == 0:
@@ -248,6 +329,14 @@ class MainPanel(SkinWidget):
         return QPoint(x * self.s, y * self.s)
 
     def click(self, x, y):
+        if self.shade:
+            if QRect(*SP["VIS"]).contains(x, y):
+                self.vis_on = not self.vis_on
+                return True
+            if QRect(120, 2, 38, 10).contains(x, y):
+                self.app.show_remaining = not self.app.show_remaining
+                return True
+            return False
         if QRect(36, 26, 64, 13).contains(x, y):
             self.app.show_remaining = not self.app.show_remaining
             self.update()
@@ -262,8 +351,8 @@ class MainPanel(SkinWidget):
 
     def mouseDoubleClickEvent(self, e):
         x, y = self._pos(e)
-        if y < 14:
-            self.app.cycle_scale()
+        if y < 14 and not QRect(*SP["VIS"]).contains(x, y):
+            self.app.toggle_shade()               # Winamp と同じく、タイトルバーのダブルクリックで切り替え
         elif QRect(*P["VIS"]).contains(x, y):
             self.app.open_visualizer()          # スペクトラムをダブルクリック → ビジュアライザー
 

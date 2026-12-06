@@ -207,3 +207,85 @@ def _write_easy(path, changes):
             elif easy in f.tags:
                 del f.tags[easy]
     f.save()
+
+
+# ----------------------------------------------------------------------
+# ReplayGain（曲ごとの音量差をそろえるための「調整値」）
+# ----------------------------------------------------------------------
+def analyze_replaygain(path, cancel=lambda: False):
+    """曲を最後まで（高速で）調べて、(調整値dB, ピーク) を返す。GStreamer の rganalysis を使う"""
+    import gi
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+    Gst.init(None)
+    pipe = Gst.ElementFactory.make("playbin", None)
+    pipe.set_property("flags", 0x2)                       # 音声だけ
+    sink = Gst.parse_bin_from_description(
+        "audioconvert ! audioresample ! rganalysis forced=true ! fakesink sync=false", True)
+    pipe.set_property("audio-sink", sink)
+    pipe.set_property("uri", Gst.filename_to_uri(path))
+    pipe.set_state(Gst.State.PLAYING)
+    bus = pipe.get_bus()
+    gain = peak = None
+    try:
+        while True:
+            if cancel():
+                raise InterruptedError("中止しました")
+            msg = bus.timed_pop_filtered(200 * Gst.MSECOND,
+                                         Gst.MessageType.EOS | Gst.MessageType.ERROR | Gst.MessageType.TAG)
+            if msg is None:
+                continue
+            if msg.type == Gst.MessageType.ERROR:
+                raise RuntimeError(msg.parse_error()[0].message)
+            # 解析結果は曲の最後（終わりの合図の直前）に届く。曲にもともと書かれていた値より後なので、
+            # 最後に届いた値を使う
+            if msg.type == Gst.MessageType.TAG:
+                tags = msg.parse_tag()
+                ok_g, g = tags.get_double("replaygain-track-gain")
+                ok_p, pk = tags.get_double("replaygain-track-peak")
+                if ok_g:
+                    gain = g
+                if ok_p:
+                    peak = pk
+            if msg.type == Gst.MessageType.EOS:
+                break
+    finally:
+        pipe.set_state(Gst.State.NULL)
+    if gain is None:
+        raise RuntimeError("音量を解析できませんでした")
+    return gain, peak or 1.0
+
+
+def write_replaygain(path, gain, peak):
+    """調整値をタグに書く（MP3 は TXXX、FLAC / OGG はコメント）"""
+    from mutagen.id3 import TXXX
+    g, pk = f"{gain:+.2f} dB", f"{peak:.6f}"
+    if is_mp3(path):
+        id3 = _id3(path)
+        for desc, val in (("REPLAYGAIN_TRACK_GAIN", g), ("REPLAYGAIN_TRACK_PEAK", pk)):
+            id3.delall(f"TXXX:{desc}")
+            id3.add(TXXX(encoding=1, desc=desc, text=[val]))
+        id3.save(path, v2_version=3)
+        return
+    f = mutagen.File(path)
+    if f is None or f.tags is None or not hasattr(f.tags, "keys") or \
+            type(f).__name__ not in ("FLAC", "OggVorbis", "OggOpus", "OggFLAC"):
+        raise ValueError("この形式には音量の調整値を書けません（MP3・FLAC・OGG に対応）")
+    f.tags["REPLAYGAIN_TRACK_GAIN"] = [g]
+    f.tags["REPLAYGAIN_TRACK_PEAK"] = [pk]
+    f.save()
+
+
+def read_replaygain(path):
+    """書かれている調整値（dB）。なければ None"""
+    try:
+        if is_mp3(path):
+            fr = _id3(path).get("TXXX:REPLAYGAIN_TRACK_GAIN")
+            text = str(fr.text[0]) if fr else None
+        else:
+            f = mutagen.File(path)
+            vals = f.tags.get("REPLAYGAIN_TRACK_GAIN") if f is not None and f.tags is not None else None
+            text = vals[0] if vals else None
+        return float(text.split()[0]) if text else None
+    except Exception:
+        return None

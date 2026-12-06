@@ -17,6 +17,12 @@ SPRITES = {
     "MINIMIZE": ("titlebar", 9, 0, 9, 9), "MINIMIZE_P": ("titlebar", 9, 9, 9, 9),
     "SHADE": ("titlebar", 0, 18, 9, 9), "SHADE_P": ("titlebar", 9, 18, 9, 9),
     "CLOSE": ("titlebar", 18, 0, 9, 9), "CLOSE_P": ("titlebar", 18, 9, 9, 9),
+    # シェードモード（細長い表示）
+    "SHADE_BG": ("titlebar", 27, 42, 275, 14), "SHADE_BG_ACTIVE": ("titlebar", 27, 29, 275, 14),
+    "UNSHADE": ("titlebar", 0, 27, 9, 9), "UNSHADE_P": ("titlebar", 9, 27, 9, 9),
+    "SHADE_POS_BG": ("titlebar", 0, 36, 17, 7),
+    "SHADE_POS_THUMB_L": ("titlebar", 17, 36, 3, 7), "SHADE_POS_THUMB": ("titlebar", 20, 36, 3, 7),
+    "SHADE_POS_THUMB_R": ("titlebar", 23, 36, 3, 7),
     # --- cbuttons.bmp（再生ボタン類）---
     "PREV": ("cbuttons", 0, 0, 23, 18), "PREV_P": ("cbuttons", 0, 18, 23, 18),
     "PLAY": ("cbuttons", 23, 0, 23, 18), "PLAY_P": ("cbuttons", 23, 18, 23, 18),
@@ -87,6 +93,14 @@ MAIN_POS = {
     "POS": (16, 72, 248, 10),
     "PREV": (16, 88), "PLAY": (39, 88), "PAUSE": (62, 88), "STOP": (85, 88), "NEXT": (108, 88),
     "EJECT": (136, 89), "SHUFFLE": (164, 89), "REPEAT": (210, 89),
+}
+
+# シェードモードでの置き場所
+SHADE_POS = {
+    "VIS": (79, 5, 38, 5), "TIME": (127, 4), "MINUS": (122, 4),
+    "PREV": (169, 2, 7, 10), "PLAY": (176, 2, 10, 10), "PAUSE": (186, 2, 9, 10),
+    "STOP": (195, 2, 9, 10), "NEXT": (204, 2, 10, 10), "EJECT": (215, 2, 10, 10),
+    "POS": (226, 4, 17, 7),
 }
 
 # イコライザー画面での置き場所
