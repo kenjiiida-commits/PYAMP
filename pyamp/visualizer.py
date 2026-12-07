@@ -58,6 +58,7 @@ uniform sampler2D prev;
 uniform float time, aspect, bass, mid, treb, beat, beatAge;
 uniform float zoom, rot, warp, decay, hueBase, hueSpeed, drift;
 uniform vec4 shapeW;          // 輪・波・渦・星 の強さ
+uniform vec4 shapeW2;         // プラズマ・スペクトラムの花・リサージュ・年輪 の強さ
 uniform vec4 spec[16];        // 64本の周波数の強さ（0〜1）
 
 float specAt(float x) {
@@ -118,6 +119,41 @@ void main() {
     vec2 f = fract(uv * vec2(48.0 * aspect, 48.0)) - 0.5;
     c += shapeW.w * hsv(h + hue, 0.4, 1.0) * step(0.985 - 0.04 * beat, h) * smoothstep(0.35, 0.0, length(f)) * (0.4 + beat);
 
+    // プラズマ：画面全体にゆらめく色の雲（低音で明るく）
+    if (shapeW2.x > 0.0) {
+        float pl = sin(d.x * 6.0 + time) + sin(d.y * 5.0 - time * 1.3)
+                 + sin((d.x + d.y) * 4.0 + time * 0.7) + sin(r * 9.0 - time * 2.0);
+        c += shapeW2.x * hsv(hue + pl * 0.09, 0.85, 0.008 + 0.03 * bass);
+    }
+
+    // スペクトラムの花：周波数の強さを花びら（円形の棒）にする
+    if (shapeW2.y > 0.0) {
+        float k = t * 64.0;
+        float sv = specAt(abs(fract(floor(k) / 32.0) - 0.5) * 2.0);
+        float inner = 0.10 + 0.03 * bass;
+        float petal = step(inner, r) * step(r, inner + 0.32 * sv) * step(0.2, fract(k)) * step(fract(k), 0.85);
+        c += shapeW2.y * hsv(hue + floor(k) / 64.0, 0.8, 1.0) * petal * 0.45;
+    }
+
+    // リサージュ：音に合わせて形を変える糸の図形
+    if (shapeW2.z > 0.0) {
+        float fa = 3.0 + floor(mid * 3.0), fb = 2.0 + floor(treb * 3.0);
+        float amp = 0.22 + 0.15 * bass;
+        float best = 1.0;
+        for (int i = 0; i < 64; i++) {
+            float u = float(i) / 64.0 * 6.28318;
+            vec2 q2 = amp * vec2(sin(fa * u + time * 0.7), sin(fb * u)) * vec2(1.3, 1.0);
+            best = min(best, length(d - q2));
+        }
+        c += shapeW2.z * col2 * smoothstep(0.018, 0.0, best) * 1.2;
+    }
+
+    // 年輪：中心から広がる細い輪
+    if (shapeW2.w > 0.0) {
+        float ring = sin(r * 42.0 - time * 5.0 - bass * 6.0);
+        c += shapeW2.w * hsv(hue + r, 0.6, 1.0) * smoothstep(0.96, 1.0, ring) * (0.25 + mid);
+    }
+
     // 拍の瞬間に広がる輪
     float burst = smoothstep(0.02, 0.0, abs(r - beatAge * 0.9)) * exp(-beatAge * 3.0);
     c += burst * col2 * 0.8;
@@ -164,6 +200,28 @@ PRESETS = [
          shape=(0.0, 0.0, 1.0, 0.2), mirror=(1, 0, 0)),
     dict(name="鏡の迷宮", zoom=1.010, rot=-0.006, warp=0.6, decay=0.975, hueSpeed=0.04, drift=0.4,
          shape=(0.7, 0.6, 0.0, 0.0), mirror=(0, 0, 1)),
+]
+
+for _p in PRESETS:                      # 前からある模様には新しい図形を使わない
+    _p.setdefault("shape2", (0, 0, 0, 0))
+
+PRESETS += [
+    dict(name="プラズマの海", zoom=1.003, rot=0.002, warp=0.6, decay=0.950, hueSpeed=0.02, drift=0.4,
+         shape=(0.3, 0.0, 0.0, 0.0), shape2=(1.0, 0.0, 0.0, 0.0), mirror=(1, 0, 0)),
+    dict(name="スペクトラムの花", zoom=1.010, rot=0.010, warp=0.2, decay=0.950, hueSpeed=0.05, drift=0.0,
+         shape=(0.0, 0.0, 0.0, 0.3), shape2=(0.0, 1.0, 0.0, 0.0), mirror=(0, 0, 1)),
+    dict(name="リサージュの舞", zoom=1.000, rot=0.004, warp=0.2, decay=0.970, hueSpeed=0.03, drift=0.2,
+         shape=(0.0, 0.0, 0.0, 0.0), shape2=(0.0, 0.0, 1.0, 0.0), mirror=(1, 0, 0)),
+    dict(name="年輪", zoom=0.990, rot=0.000, warp=0.3, decay=0.960, hueSpeed=0.04, drift=0.3,
+         shape=(0.5, 0.0, 0.0, 0.0), shape2=(0.0, 0.0, 0.0, 1.0), mirror=(1, 0, 0)),
+    dict(name="虹の万華鏡", zoom=1.012, rot=-0.012, warp=0.5, decay=0.945, hueSpeed=0.06, drift=0.5,
+         shape=(0.0, 0.0, 0.0, 0.0), shape2=(0.6, 0.6, 0.0, 0.0), mirror=(0, 0, 1)),
+    dict(name="星の降る夜", zoom=1.030, rot=0.003, warp=0.2, decay=0.950, hueSpeed=0.02, drift=0.6,
+         shape=(0.0, 0.0, 0.0, 1.0), shape2=(0.0, 0.0, 0.4, 0.0), mirror=(1, 0, 0)),
+    dict(name="鼓動", zoom=1.000, rot=0.000, warp=0.1, decay=0.940, hueSpeed=0.05, drift=0.0,
+         shape=(1.0, 0.0, 0.0, 0.0), shape2=(0.0, 0.5, 0.0, 0.5), mirror=(0, 1, 0)),
+    dict(name="銀河の渦", zoom=1.020, rot=0.020, warp=0.5, decay=0.960, hueSpeed=0.03, drift=0.7,
+         shape=(0.0, 0.0, 1.0, 0.4), shape2=(0.4, 0.0, 0.0, 0.0), mirror=(1, 0, 0)),
 ]
 
 AUTO_SWITCH_SEC = 18      # この秒数ごとに模様が変わる
@@ -261,6 +319,8 @@ class VisualizerWindow(QOpenGLWidget):
         t = t * t * (3 - 2 * t)        # なめらかに
         p = {k: _mix(self._from[k], self._to[k], t) for k in NUM_KEYS}
         p["shape"] = tuple(_mix(a, b, t) for a, b in zip(self._from["shape"], self._to["shape"]))
+        p["shape2"] = tuple(_mix(a, b, t) for a, b in zip(self._from.get("shape2", (0, 0, 0, 0)),
+                                                         self._to.get("shape2", (0, 0, 0, 0))))
         p["mirror"] = tuple(_mix(a, b, t) for a, b in zip(self._from["mirror"], self._to["mirror"]))
         return p
 
@@ -383,6 +443,7 @@ class VisualizerWindow(QOpenGLWidget):
                             ("drift", p["drift"])]:
             prog.setUniformValue1f(name, float(value))
         prog.setUniformValue("shapeW", QVector4D(*p["shape"]))
+        prog.setUniformValue("shapeW2", QVector4D(*p["shape2"]))
         for i in range(16):
             prog.setUniformValue(f"spec[{i}]", QVector4D(*self.spec[i * 4:i * 4 + 4]))
         gl.glDrawArrays(GL_TRIANGLES, 0, 3)

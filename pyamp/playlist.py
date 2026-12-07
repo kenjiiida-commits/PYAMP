@@ -399,6 +399,7 @@ class PlaylistPanel(SkinWidget):
             m.addAction(f"タグを編集… (Alt+3)" + (f"　{len(rows)}曲" if len(rows) > 1 else ""),
                         lambda: a.edit_tags(rows))
             m.addAction("アルバムアートを見る (Alt+A)", lambda: a.show_album_art(rows[0]))
+            m.addAction("歌詞を見る (Ctrl+Y)", a.show_lyrics)
             m.addAction("一括編集の窓で開く (Ctrl+T)",
                         lambda: a.open_tag_studio([self.path_at(r) for r in rows]))
             m.addAction("ファイルの場所を開く", lambda: self._open_folder(rows[0]))

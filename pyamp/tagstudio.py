@@ -51,6 +51,16 @@ def music_folder():
     return loc if loc and Path(loc).is_dir() else str(Path.home())
 
 
+
+def _move_lrc(old, new):
+    """曲の名前を変えたら、隣の歌詞ファイル（.lrc）も同じ名前にする"""
+    lo, ln = Path(old).with_suffix(".lrc"), Path(new).with_suffix(".lrc")
+    if lo.is_file() and not ln.exists():
+        try:
+            os.rename(lo, ln)
+        except OSError:
+            pass
+
 class TagStudio(QWidget):
     """タグ一括編集の窓"""
     closed = Signal()
@@ -459,6 +469,7 @@ class TagStudio(QWidget):
                 _, r, old_path, new_path = op
                 if Path(new_path).exists() and not Path(old_path).exists():
                     os.rename(new_path, old_path)
+                    _move_lrc(new_path, old_path)
                     self._set_row_path(r, old_path)
                     renamed[new_path] = old_path
         if renamed and self.app is not None:
@@ -570,6 +581,7 @@ class TagStudio(QWidget):
                 if new.exists():
                     raise FileExistsError("同じ名前のファイルがあります")
                 os.rename(old, new)
+                _move_lrc(old, new)
             except OSError as ex:
                 errors.append(f"{old.name}：{ex}")
                 continue

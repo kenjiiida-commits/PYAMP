@@ -10,6 +10,7 @@ import re
 import threading
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView,
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayou
 
 from tagwindow import STYLE
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 USER_AGENT = f"PYAMP/{VERSION} (+https://github.com/kenjiiida-commits/PYAMP)"
 SERVERS = ["https://de1.api.radio-browser.info", "https://de2.api.radio-browser.info",
            "https://nl1.api.radio-browser.info", "https://at1.api.radio-browser.info"]
@@ -26,6 +27,32 @@ COUNTRIES = [("日本", "JP"), ("すべての国", ""), ("アメリカ", "US"), 
              ("フランス", "FR"), ("ドイツ", "DE"), ("ブラジル", "BR"), ("台湾", "TW")]
 GENRES = ["", "jpop", "anime", "jazz", "classical", "rock", "pop", "news", "ambient", "lounge",
           "electronic", "80s", "90s", "lofi", "talk"]
+
+
+FAVORITES_FILE = Path.home() / ".config" / "pyamp" / "radio_favorites.json"
+
+
+def load_favorites():
+    """お気に入りの局 [{"name", "url", "country", "tags", "codec", "bitrate", "uuid"}]"""
+    try:
+        data = json.loads(FAVORITES_FILE.read_text(encoding="utf-8"))
+        return [f for f in data if f.get("url")]
+    except (OSError, ValueError):
+        return []
+
+
+def save_favorites(favs):
+    FAVORITES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    FAVORITES_FILE.write_text(json.dumps(favs, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def add_favorite(name, url, **info):
+    favs = load_favorites()
+    if any(f["url"] == url for f in favs):
+        return False
+    favs.append({"name": name, "url": url, **info})
+    save_favorites(favs)
+    return True
 
 
 def is_url(path: str) -> bool:
@@ -102,11 +129,15 @@ class RadioDialog(QDialog):
         self._worker = _Worker()
         self._worker.done.connect(self._on_result)
 
-        tabs = QTabWidget()
+        self.tabs = tabs = QTabWidget()
+        tabs.addTab(self._make_favorites(), "★ お気に入り")
         tabs.addTab(self._make_search(), "局を探す")
         tabs.addTab(self._make_url(), "URL を開く")
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
+        self.refresh_favorites()
+        if not load_favorites():
+            tabs.setCurrentIndex(1)          # お気に入りがまだなければ「局を探す」から
         self.search()                       # 最初は日本の人気局を表示
 
     # --- 局を探す ---------------------------------------------------------
@@ -149,8 +180,11 @@ class RadioDialog(QDialog):
         play.clicked.connect(self.play_selected)
         add = QPushButton("プレイリストに追加")
         add.clicked.connect(lambda: self.play_selected(add_only=True))
+        fav = QPushButton("★ お気に入りに追加")
+        fav.clicked.connect(self.favorite_selected)
         bottom = QHBoxLayout()
         bottom.addWidget(self.info, 1)
+        bottom.addWidget(fav)
         bottom.addWidget(add)
         bottom.addWidget(play)
 
@@ -213,6 +247,104 @@ class RadioDialog(QDialog):
         self.app.play_urls(entries, play=not add_only)
         if not add_only:
             self.info.setText(f"再生：{entries[0][1]}")
+
+    def favorite_selected(self):
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        added = 0
+        for r in rows:
+            st = self._stations[r]
+            added += add_favorite(st.get("name", "").strip() or "ネットラジオ", st.get("url_resolved") or st["url"],
+                                  country=st.get("countrycode", ""), tags=st.get("tags", "")[:60],
+                                  codec=st.get("codec", ""), bitrate=st.get("bitrate", 0),
+                                  uuid=st.get("stationuuid", ""))
+        self.refresh_favorites()
+        self.info.setText(f"★ {added}局をお気に入りに追加しました" if added else "もうお気に入りに入っています")
+
+    # --- お気に入り ---------------------------------------------------------
+    def _make_favorites(self):
+        w = QWidget()
+        self.fav_table = QTableWidget(0, 4)
+        self.fav_table.setHorizontalHeaderLabels(["局の名前", "国", "ジャンル", "形式"])
+        self.fav_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.fav_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.fav_table.verticalHeader().hide()
+        self.fav_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        for c, width in ((1, 60), (2, 220), (3, 110)):
+            self.fav_table.setColumnWidth(c, width)
+        self.fav_table.doubleClicked.connect(lambda _: self.play_favorite())
+        self.fav_info = QLabel()
+        self.fav_info.setObjectName("Note")
+        rm = QPushButton("お気に入りから外す")
+        rm.clicked.connect(self.remove_favorite)
+        up = QPushButton("↑")
+        up.setToolTip("上へ")
+        up.clicked.connect(lambda: self.move_favorite(-1))
+        down = QPushButton("↓")
+        down.setToolTip("下へ")
+        down.clicked.connect(lambda: self.move_favorite(1))
+        add_cur = QPushButton("今聴いている局を追加")
+        add_cur.clicked.connect(self.add_current)
+        play = QPushButton("再生")
+        play.clicked.connect(self.play_favorite)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.fav_info, 1)
+        for b in (up, down, rm, add_cur, play):
+            bottom.addWidget(b)
+        lay = QVBoxLayout(w)
+        lay.addWidget(self.fav_table, 1)
+        lay.addLayout(bottom)
+        return w
+
+    def refresh_favorites(self):
+        favs = load_favorites()
+        self.fav_table.setRowCount(len(favs))
+        for r, f in enumerate(favs):
+            fmt = f.get("codec", "") + (f" {f['bitrate']}kbps" if f.get("bitrate") else "")
+            for c, text in enumerate([f["name"], f.get("country", ""), f.get("tags", ""), fmt]):
+                self.fav_table.setItem(r, c, QTableWidgetItem(text))
+        self.fav_info.setText(f"{len(favs)} 局。ダブルクリックで再生します。" if favs else
+                              "まだありません。「局を探す」で選んで「★ お気に入りに追加」を押してください。")
+
+    def _fav_rows(self):
+        return sorted({i.row() for i in self.fav_table.selectedIndexes()})
+
+    def play_favorite(self):
+        favs = load_favorites()
+        rows = self._fav_rows()
+        if rows:
+            self.app.play_urls([(favs[r]["url"], favs[r]["name"]) for r in rows])
+            for r in rows:
+                count_click(favs[r].get("uuid"))
+
+    def remove_favorite(self):
+        favs = load_favorites()
+        rows = set(self._fav_rows())
+        save_favorites([f for i, f in enumerate(favs) if i not in rows])
+        self.refresh_favorites()
+
+    def move_favorite(self, step):
+        favs = load_favorites()
+        rows = self._fav_rows()
+        if len(rows) != 1:
+            return
+        r = rows[0]
+        n = r + step
+        if 0 <= n < len(favs):
+            favs[r], favs[n] = favs[n], favs[r]
+            save_favorites(favs)
+            self.refresh_favorites()
+            self.fav_table.selectRow(n)
+
+    def add_current(self):
+        a = self.app
+        row = a.playlist.current_row()
+        url = a.playlist.path_at(row) if row >= 0 else None
+        if not url or not is_url(url):
+            self.fav_info.setText("今はネットラジオを聴いていません")
+            return
+        ok = add_favorite(a.playlist.title_at(row), url)
+        self.refresh_favorites()
+        self.fav_info.setText("★ 追加しました" if ok else "もうお気に入りに入っています")
 
     # --- URL を開く --------------------------------------------------------
     def _make_url(self):

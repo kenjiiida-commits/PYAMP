@@ -77,6 +77,9 @@ class MainWindow(QWidget):
 
         self.vis_window = None
         self.art_window = None
+        self.lyrics_window = None
+        self.library_window = None
+        self._library = None
         self.stream_title = ""          # ネットラジオで今流れている曲名
         self.crossfade = 0              # クロスフェードの秒数（0 ならすき間なし再生）
         self.replaygain = False         # 曲ごとの音量差をそろえる
@@ -163,9 +166,17 @@ class MainWindow(QWidget):
         m.addAction("フォルダを追加… (Shift+L)", self.playlist.open_folder_dialog)
         m.addAction("曲にジャンプ… (J)", self.jump_to_file)
         m.addAction("ネットラジオ… (Ctrl+L)", self.open_radio)
+        from radio import load_favorites
+        favs = load_favorites()
+        if favs:                                   # お気に入りの局をメニューからすぐ再生
+            fm = m.addMenu("★ お気に入りのラジオ局")
+            for f in favs[:30]:
+                fm.addAction(f["name"], lambda f=f: self.play_urls([(f["url"], f["name"])]))
         m.addAction("ビジュアライザー (Ctrl+Shift+K)", self.open_visualizer)
         m.addAction("タグを編集… (Alt+3)", lambda: self.edit_tags())
         m.addAction("アルバムアート (Alt+A)", self.toggle_album_art)
+        m.addAction("歌詞 (Ctrl+Y)", self.toggle_lyrics)
+        m.addAction("ライブラリ (Alt+L)", self.toggle_library)
         m.addAction("タグの一括編集（EasyTAG 風）… (Ctrl+T)", lambda: self.open_tag_studio())
         m.addSeparator()
 
@@ -231,7 +242,7 @@ class MainWindow(QWidget):
             "Alt+G：イコライザー　Alt+E：プレイリスト\n"
             "J：曲名で探してジャンプ　Ctrl+L：ネットラジオ\n"
             "Ctrl+Shift+K：ビジュアライザー（曲に合わせて動く模様）\n"
-            "Alt+3：タグの編集　Alt+A：アルバムアート（曲の画像）\n"
+            "Alt+3：タグの編集　Alt+A：アルバムアート（曲の画像）　Ctrl+Y：歌詞　Alt+L：ライブラリ\n"
             "Ctrl+T：タグの一括編集（フォルダごと・ファイル名とタグの変換）\n"
             "Delete：選んだ曲を一覧から外す\n\n"
             "時間表示をクリック：残り時間表示に切り替え\n"
@@ -254,6 +265,8 @@ class MainWindow(QWidget):
             "Ctrl+Shift+K": self.open_visualizer,
             "Alt+3": lambda: self.edit_tags(),
             "Alt+A": self.toggle_album_art,
+            "Ctrl+Y": self.toggle_lyrics,
+            "Alt+L": self.toggle_library,
             "Ctrl+T": lambda: self.open_tag_studio(),
             "Ctrl+L": self.open_radio,
             "Ctrl+W": self.toggle_shade,
@@ -294,6 +307,9 @@ class MainWindow(QWidget):
         self.stream_title = ""
         self._art_row = None
         self._update_art()
+        self._update_lyrics()
+        if self.library_window is not None:
+            self.library_window.set_current_path(path)
         if hasattr(self, "mpris"):
             self.mpris.track_changed()
         if self.eq_auto and path in self.auto_presets:
@@ -449,6 +465,7 @@ class MainWindow(QWidget):
             except Exception as ex:
                 errors.append(f"{Path(path).name}：{ex}")
         self.scanner.request([p for p in paths if Path(p).exists()])
+        self._library_changed(paths)
         if resume is not None:
             pos, state = resume
             self.play_row(cur_row)
@@ -479,6 +496,7 @@ class MainWindow(QWidget):
             if old in self.auto_presets:
                 self.auto_presets[new] = self.auto_presets.pop(old)
         self.scanner.request(list(mapping.values()))
+        self._library_changed(renamed=mapping)
 
     def open_radio(self):
         from radio import RadioDialog
@@ -553,6 +571,82 @@ class MainWindow(QWidget):
         row = self._art_row if self._art_row is not None else self.playlist.current_row()
         path = self.playlist.path_at(row) if row is not None and row >= 0 else None
         self.art_window.show_track(path, self.playlist.title_at(row) if path else "")
+
+    # --- ライブラリ ---------------------------------------------------------
+    @property
+    def library(self):
+        if self._library is None:
+            from library import Library
+            self._library = Library()
+        return self._library
+
+    def toggle_library(self):
+        if self.library_window is not None and self.library_window.isVisible():
+            self.library_window.close()
+        else:
+            self.show_library()
+
+    def show_library(self):
+        from library import LibraryWindow
+        first = self.library_window is None
+        if first:
+            self.library_window = LibraryWindow(self, self.library, self.library_folders)
+            self.library_window.closed.connect(self._library_closed)
+        self.library_window.show()
+        self.library_window.raise_()
+        self.library_window.activateWindow()
+        if first:
+            self.library_window.rescan()             # 開くたびに変わったファイルだけ調べなおす
+
+    def _library_closed(self):
+        self.library_window = None
+
+    def play_library(self, paths, start=0):
+        """ライブラリから再生：プレイリストを作りなおして start 番目から"""
+        self.playlist.clear()
+        self.playlist.add_paths(paths)
+        if 0 <= start < self.playlist.count():
+            self.play_row(start)
+
+    def _library_changed(self, paths=None, renamed=None):
+        """アプリでタグを書いたり名前を変えたりしたら、ライブラリにも反映する"""
+        from library import DB_FILE
+        if self._library is None and not DB_FILE.exists():
+            return
+        try:
+            changed = self.library.rename_paths(renamed) if renamed else self.library.update_paths(paths or [])
+        except Exception:
+            return
+        if changed and self.library_window is not None:
+            self.library_window.refresh_tree()
+
+    # --- 歌詞 -------------------------------------------------------------
+    def toggle_lyrics(self):
+        if self.lyrics_window is not None and self.lyrics_window.isVisible():
+            self.lyrics_window.close()
+        else:
+            self.show_lyrics()
+
+    def show_lyrics(self):
+        from lyrics import LyricsWindow
+        if self.lyrics_window is None:
+            self.lyrics_window = LyricsWindow()
+            self.lyrics_window.seek_requested.connect(self.player.seek)
+            self.lyrics_window.closed.connect(self._lyrics_closed)
+        self._update_lyrics()
+        self.lyrics_window.show()
+        self.lyrics_window.raise_()
+
+    def _lyrics_closed(self):
+        self.lyrics_window = None
+
+    def _update_lyrics(self):
+        if self.lyrics_window is None:
+            return
+        row = self.playlist.current_row()
+        path = self.playlist.path_at(row) if row >= 0 else None
+        self.lyrics_window.show_track(path, self.playlist.title_at(row) if path else "")
+        self.lyrics_window.set_position(self.player.position())
 
     def open_visualizer(self):
         """曲に合わせて動く模様の画面を開く（もう開いていれば前に出す）"""
@@ -668,6 +762,8 @@ class MainWindow(QWidget):
     def _on_position(self, pos, dur):
         first = dur > 0 and self.duration != dur
         self.position, self.duration = pos, dur
+        if self.lyrics_window is not None:
+            self.lyrics_window.set_position(pos)
         if first:
             self._set_marquee(self.playlist.current_row())
             self.playlist.set_duration(self.playlist.current_row(), dur)
@@ -764,6 +860,8 @@ class MainWindow(QWidget):
         if s.get("shade", False):
             self.main.set_shade(True)
         self.set_replaygain(s.get("replaygain", False))
+        from library import default_folders
+        self.library_folders = s.get("library_folders") or default_folders()
         self.auto_presets = {k: tuple(v) for k, v in s.get("auto_presets", {}).items()}
         self.show_eq = s.get("show_eq", False)
         self.show_pl = s.get("show_pl", True)
@@ -789,6 +887,7 @@ class MainWindow(QWidget):
             "crossfade": self.crossfade, "replaygain": self.replaygain, "shade": self.main.shade,
             "show_eq": self.show_eq, "show_pl": self.show_pl,
             "playlist_rows": self.playlist.rows,
+            "library_folders": self.library_folders,
             "current": self.playlist.current_row(),
         }
         SETTINGS_FILE.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -803,6 +902,10 @@ class MainWindow(QWidget):
             self.vis_window.close()
         if self.art_window is not None:
             self.art_window.close()
+        if self.lyrics_window is not None:
+            self.lyrics_window.close()
+        if self.library_window is not None:
+            self.library_window.close()
         try:
             self._save_settings()
         finally:
