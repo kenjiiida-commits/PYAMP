@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QHBoxLayou
 
 from tagwindow import STYLE
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 USER_AGENT = f"PYAMP/{VERSION} (+https://github.com/kenjiiida-commits/PYAMP)"
 SERVERS = ["https://de1.api.radio-browser.info", "https://de2.api.radio-browser.info",
            "https://nl1.api.radio-browser.info", "https://at1.api.radio-browser.info"]

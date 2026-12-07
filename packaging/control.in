@@ -10,7 +10,8 @@ Homepage: https://github.com/kenjiiida-commits/PYAMP
 Description: Winamp 2 style music player for Ubuntu
  PYAMP is a classic Winamp 2 style music player for Ubuntu.
  It supports Winamp skins (.wsz) and windowshade mode, a 10-band
- equalizer, gapless playback, crossfade and ReplayGain, a music library
+ equalizer, gapless playback, crossfade and ReplayGain, CD ripping
+ to MP3/FLAC/Ogg/Opus with MusicBrainz lookup, a music library
  browser (artists, albums, genres), synced lyrics (LRC, LRCLIB),
  internet radio with favorites, Ubuntu media controls (MPRIS), MP3 tag
  editing with album art, an EasyTAG-like batch tag editor and a

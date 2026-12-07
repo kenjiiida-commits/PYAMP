@@ -80,6 +80,7 @@ class MainWindow(QWidget):
         self.lyrics_window = None
         self.library_window = None
         self._library = None
+        self.cdrip_window = None
         self.stream_title = ""          # ネットラジオで今流れている曲名
         self.crossfade = 0              # クロスフェードの秒数（0 ならすき間なし再生）
         self.replaygain = False         # 曲ごとの音量差をそろえる
@@ -166,6 +167,7 @@ class MainWindow(QWidget):
         m.addAction("フォルダを追加… (Shift+L)", self.playlist.open_folder_dialog)
         m.addAction("曲にジャンプ… (J)", self.jump_to_file)
         m.addAction("ネットラジオ… (Ctrl+L)", self.open_radio)
+        m.addAction("CD の取り込み… (Ctrl+R)", self.open_cdrip)
         from radio import load_favorites
         favs = load_favorites()
         if favs:                                   # お気に入りの局をメニューからすぐ再生
@@ -242,7 +244,7 @@ class MainWindow(QWidget):
             "Alt+G：イコライザー　Alt+E：プレイリスト\n"
             "J：曲名で探してジャンプ　Ctrl+L：ネットラジオ\n"
             "Ctrl+Shift+K：ビジュアライザー（曲に合わせて動く模様）\n"
-            "Alt+3：タグの編集　Alt+A：アルバムアート（曲の画像）　Ctrl+Y：歌詞　Alt+L：ライブラリ\n"
+            "Alt+3：タグの編集　Alt+A：アルバムアート（曲の画像）　Ctrl+Y：歌詞　Alt+L：ライブラリ　Ctrl+R：CD の取り込み\n"
             "Ctrl+T：タグの一括編集（フォルダごと・ファイル名とタグの変換）\n"
             "Delete：選んだ曲を一覧から外す\n\n"
             "時間表示をクリック：残り時間表示に切り替え\n"
@@ -267,6 +269,7 @@ class MainWindow(QWidget):
             "Alt+A": self.toggle_album_art,
             "Ctrl+Y": self.toggle_lyrics,
             "Alt+L": self.toggle_library,
+            "Ctrl+R": self.open_cdrip,
             "Ctrl+T": lambda: self.open_tag_studio(),
             "Ctrl+L": self.open_radio,
             "Ctrl+W": self.toggle_shade,
@@ -620,6 +623,33 @@ class MainWindow(QWidget):
         if changed and self.library_window is not None:
             self.library_window.refresh_tree()
 
+    # --- CD の取り込み ------------------------------------------------------
+    def open_cdrip(self):
+        from cdrip import CdRipWindow
+        if self.cdrip_window is None:
+            self.cdrip_window = CdRipWindow(self, self.cdrip_settings)
+            self.cdrip_window.closed.connect(self._cdrip_closed)
+            self.cdrip_window.show()
+            self.cdrip_window.read_cd()             # 開いたらすぐ CD を読む
+        self.cdrip_window.show()
+        self.cdrip_window.raise_()
+        self.cdrip_window.activateWindow()
+
+    def _cdrip_closed(self):
+        self.cdrip_window = None
+
+    def cd_ripped(self, paths, add_to_playlist):
+        """取り込みが終わった曲をライブラリ（とプレイリスト）に入れる"""
+        try:
+            self.library.add_paths(paths)
+        except Exception:
+            pass
+        if self.library_window is not None:
+            self.library_window.refresh_tree()
+        if add_to_playlist:
+            self.playlist.add_paths(add_to_playlist)
+        self.scanner.request([p for p in paths if Path(p).suffix.lower() != ".wav"])
+
     # --- 歌詞 -------------------------------------------------------------
     def toggle_lyrics(self):
         if self.lyrics_window is not None and self.lyrics_window.isVisible():
@@ -862,6 +892,7 @@ class MainWindow(QWidget):
         self.set_replaygain(s.get("replaygain", False))
         from library import default_folders
         self.library_folders = s.get("library_folders") or default_folders()
+        self.cdrip_settings = s.get("cdrip", {})
         self.auto_presets = {k: tuple(v) for k, v in s.get("auto_presets", {}).items()}
         self.show_eq = s.get("show_eq", False)
         self.show_pl = s.get("show_pl", True)
@@ -888,6 +919,7 @@ class MainWindow(QWidget):
             "show_eq": self.show_eq, "show_pl": self.show_pl,
             "playlist_rows": self.playlist.rows,
             "library_folders": self.library_folders,
+            "cdrip": self.cdrip_settings,
             "current": self.playlist.current_row(),
         }
         SETTINGS_FILE.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -906,6 +938,8 @@ class MainWindow(QWidget):
             self.lyrics_window.close()
         if self.library_window is not None:
             self.library_window.close()
+        if self.cdrip_window is not None:
+            self.cdrip_window.close()
         try:
             self._save_settings()
         finally:

@@ -155,6 +155,24 @@ class Library:
         finally:
             db.close()
 
+    def add_paths(self, paths):
+        """新しく作った曲（CD の取り込みなど）をライブラリに入れる"""
+        now = time.time()
+        for p in paths:
+            if not os.path.exists(p) or Path(p).suffix.lower() not in AUDIO_EXTS:
+                continue
+            st = os.stat(p)
+            e = read_entry(p)
+            self.db.execute("""INSERT INTO tracks (path, mtime, size, title, artist, album, albumartist, genre,
+                                 year, track, duration, added, search) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                               ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime, size=excluded.size,
+                                 title=excluded.title, artist=excluded.artist, album=excluded.album,
+                                 albumartist=excluded.albumartist, genre=excluded.genre, year=excluded.year,
+                                 track=excluded.track, duration=excluded.duration, search=excluded.search""",
+                            (p, st.st_mtime, st.st_size, e["title"], e["artist"], e["album"], e["albumartist"],
+                             e["genre"], e["year"], e["track"], e["duration"], now, e["search"]))
+        self.db.commit()
+
     def update_paths(self, paths):
         """アプリでタグを書いたあと：その曲だけ調べなおす（ライブラリに入っている曲だけ）"""
         changed = False
